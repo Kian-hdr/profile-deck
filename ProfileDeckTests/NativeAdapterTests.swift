@@ -160,6 +160,19 @@ final class NativeAdapterTests: XCTestCase {
         XCTAssertNil(model.runtime[profile.id]?.pid)
     }
 
+    func testRuntimeDisplayIgnoresPollTimestampsButNotWindowChanges() {
+        let id = UUID()
+        let previous = RuntimeSnapshot(profileID: id, state: .open,
+            windows: [NativeWindow(id: 1, title: "Fixture")],
+            capabilities: [Capability(id: "usage", available: true, detail: "Reported")])
+        var next = previous
+        next.checkedAt = previous.checkedAt.addingTimeInterval(5)
+        next.capabilities[0].checkedAt = next.checkedAt
+        XCTAssertTrue(next.hasSameDisplayState(as: previous))
+        next.windows[0].title = "New window title"
+        XCTAssertFalse(next.hasSameDisplayState(as: previous))
+    }
+
     @MainActor func testNamedSignedClientLaunchAndQuitWithDisposableProfile() async throws {
         guard FileManager.default.fileExists(atPath: "/tmp/profile-deck-live-named-client-opt-in") else {
             throw XCTSkip("Opt-in live test; never starts the provider during the synthetic suite.")

@@ -8,6 +8,7 @@ actor SharingService {
     typealias RPCCall = @Sendable (Profile, String, JSONValue) async throws -> JSONValue
     private let runtime: RuntimeCheck
     private let rpc: RPCCall
+    private let readOpenSource: @Sendable (Profile) async throws -> [String: JSONValue]
     private let recoveryRoot: URL
     private let files = FileManager.default
     // Executable plugin caches belong to each provider home. Shared symlinks
@@ -17,6 +18,17 @@ actor SharingService {
 
     init(recoveryRoot: URL? = nil,
          runtime: @escaping RuntimeCheck = { await NativeAdapter().snapshot(profile: $0) },
+         readOpenSource: @escaping @Sendable (Profile) async throws -> [String: JSONValue] = { profile in
+             let authorization = MCPAuthorizationService(profile: profile)
+             do {
+                 let values = try await authorization.configurationValues()
+                 await authorization.close()
+                 return values
+             } catch {
+                 await authorization.close()
+                 throw error
+             }
+         },
          rpc: @escaping RPCCall = { profile, method, params in
              let client = ProviderRPC(profile: profile)
              do { let result = try await client.call(method: method, params: params); await client.close(); return result }
@@ -25,6 +37,7 @@ actor SharingService {
         self.recoveryRoot = recoveryRoot ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Profile Deck/Recovery", isDirectory: true)
         self.runtime = runtime
         self.rpc = rpc
+        self.readOpenSource = readOpenSource
     }
 
     /// Bootstrap shared paths before any provider helper can create default skills.
@@ -46,7 +59,11 @@ actor SharingService {
         guard conflicts.isEmpty else {
             throw DeckError.message("Independent shared paths need review: " + conflicts.map(\.name).joined(separator: ", ") + ". Existing files were preserved.")
         }
-        let pending = inspection.resources.filter { Self.names.contains($0.id) && $0.state == .pending }
+        // A secondary profile may link shared memories only after its provider
+        // configuration confirms that it cannot generate into the shared folder.
+        let pending = inspection.resources.filter {
+            Self.names.contains($0.id) && $0.id != "memories" && $0.state == .pending
+        }
         guard !pending.isEmpty else { return nil }
         for resource in pending { try Self.validateLinkTarget(profile: profile, path: resource.targetPath) }
         var record = RecoveryRecord(profile: profile, kind: "configuration", worldSourcePath: world.sourceHome)
@@ -131,7 +148,15 @@ actor SharingService {
         let sourceClosed = await runtime(sourceProfile).state == .closed
         let inspection = await inspect(profile: profile, world: world)
         guard capabilitiesOnly || !inspection.resources.contains(where: { $0.state == .conflict }) else { throw DeckError.message("Resolve independent shared paths or instruction overrides first. No files were replaced.") }
-        let source = sourceClosed ? try await readConfiguration(sourceProfile) : nil
+        let source: ConfigurationSnapshot?
+        if sourceClosed {
+            source = try await readConfiguration(sourceProfile)
+        } else if capabilitiesOnly && expectedPreviewToken == nil {
+            source = try await ConfigurationSnapshot(values: readOpenSource(sourceProfile), version: "")
+        } else {
+            source = nil
+        }
+        try Task.checkCancellation()
         let target = try await readConfiguration(profile)
         var plan = try prepareConfiguration(profile: profile, world: world, sourceProfile: sourceProfile, source: source, target: target, capabilitiesOnly: capabilitiesOnly)
         if let expectedPreviewToken {
@@ -149,7 +174,10 @@ actor SharingService {
         }
         let desired = plan.desired
         var links: [LinkRecovery] = []
-        for resource in inspection.resources where !capabilitiesOnly && Self.names.contains(resource.id) && resource.state == .pending {
+        for resource in inspection.resources where Self.names.contains(resource.id) && resource.state == .pending {
+            if capabilitiesOnly && resource.id == "memories" && plan.desired["memories.generate_memories"] != .bool(false) {
+                continue
+            }
             try Self.validateLinkTarget(profile: profile, path: resource.targetPath)
             links.append(LinkRecovery(target: resource.targetPath, source: resource.sourcePath))
         }
@@ -159,15 +187,21 @@ actor SharingService {
             plan.nextLedger = nil
         }
         if capabilitiesOnly && changes.isEmpty && links.isEmpty && plan.previousLedger == plan.nextLedger {
-            let state: TransactionState = !sourceClosed ? .pending : .applied
             return ConfigurationTransaction(profileID: profile.id, title: "Shared capabilities",
-                detail: sourceClosed ? "No managed changes needed." : "Waiting for the source client to close.", state: state)
+                detail: "No managed changes needed.", state: .applied)
         }
         var record = RecoveryRecord(profile: profile, kind: "configuration", worldSourcePath: world.sourceHome, previousValues: previous, appliedValues: desired, previousLedger: plan.previousLedger, appliedLedger: plan.nextLedger)
         var transaction = try saveRecovery(record, title: "Apply shared configuration")
         do {
             guard await runtime(profile).state == .closed else { throw DeckError.message("Profile opened during preparation. Nothing was applied.") }
+            try Task.checkCancellation()
             if !changes.isEmpty { try await writeConfiguration(profile, expected: target.version, edits: changes) }
+            if capabilitiesOnly && links.contains(where: { URL(fileURLWithPath: $0.target).lastPathComponent == "memories" }) {
+                let checked = try await readConfiguration(profile)
+                guard Self.value(in: checked.effectiveValues ?? checked.values, key: "memories.generate_memories") == .bool(false) else {
+                    throw DeckError.message("The provider did not confirm read-only shared memories.")
+                }
+            }
             do {
                 let profileLock = try ProfileOperationLock(home: profile.canonicalHome)
                 defer { withExtendedLifetime(profileLock) {} }
@@ -184,12 +218,12 @@ actor SharingService {
             let checked = try await readConfiguration(profile)
             guard desired.allSatisfy({ Self.equal(Self.value(in: checked.values, key: $0.key), $0.value) }) else { throw DeckError.message("Provider configuration did not match the requested values. Use recovery before retrying.") }
             try writeLedger(plan.nextLedger, profile: profile)
-            transaction.state = plan.resources.contains(where: { $0.state == .conflict }) ? .conflict : (!sourceClosed || !deferredKeys.isEmpty || plan.resources.contains(where: { $0.state == .unavailable })) ? .pending : .applied
+            transaction.state = plan.resources.contains(where: { $0.state == .conflict }) ? .conflict : (source == nil || !deferredKeys.isEmpty || plan.resources.contains(where: { $0.state == .unavailable })) ? .pending : .applied
             let finalInspection = await inspect(profile: profile, world: world)
             let required = Set(["skills", "AGENTS.md", "memories"])
             transaction.safeToLaunch = finalInspection.resources.filter { required.contains($0.id) }.allSatisfy { $0.state == .shared }
             transaction.detail = "Shared file sources and applied configuration were verified. Memory documents and account data were not written."
-            if !sourceClosed { transaction.detail += " Custom instructions, plugin enablement, other preferences and MCP changes remain pending until the canonical profile closes." }
+            if source == nil { transaction.detail += " Custom instructions, plugin enablement, other preferences and MCP changes remain pending until the canonical profile closes." }
             if !deferredKeys.isEmpty { transaction.detail += " Existing values were preserved for \(deferredKeys.sorted().joined(separator: ", ")). Review their before/after preview to apply them." }
             if plan.resources.contains(where: { $0.state == .conflict }) { transaction.detail += " Externally changed MCP definitions were preserved and require review." }
             if plan.resources.contains(where: { $0.state == .unavailable }) { transaction.detail += " Some selected MCP definitions are absent from the source." }
@@ -336,7 +370,11 @@ actor SharingService {
         return result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    struct ConfigurationSnapshot: Sendable { var values: [String: JSONValue]; var version: String }
+    struct ConfigurationSnapshot: Sendable {
+        var values: [String: JSONValue]
+        var version: String
+        var effectiveValues: [String: JSONValue]? = nil
+    }
     func readConfiguration(_ profile: Profile) async throws -> ConfigurationSnapshot {
         let response = try await rpc(profile, "config/read", .object(["includeLayers": .bool(true)]))
         guard response.object?["config"]?.object != nil else { throw DeckError.message("Provider returned no configuration.") }
@@ -346,7 +384,7 @@ actor SharingService {
               let version = layer.object?["version"]?.string else { throw DeckError.message("Provider did not expose a matching versioned user configuration. Safe writes are unavailable.") }
         // Preserve user-layer absence on recovery rather than materializing managed defaults.
         guard let userValues = layer.object?["config"]?.object else { throw DeckError.message("The provider user configuration layer has an unsupported shape. No merged defaults will be written.") }
-        return ConfigurationSnapshot(values: userValues, version: version)
+        return ConfigurationSnapshot(values: userValues, version: version, effectiveValues: response["config"].object)
     }
 
     func applyIntegrationEdit(profile: Profile, edits: [String: JSONValue], title: String) async throws -> ConfigurationTransaction {
@@ -408,7 +446,15 @@ actor SharingService {
             if existing != .null && !Self.equal(existing, plan.desired[key] ?? .null) { plan.requiresReview.insert(key) }
         }
         if !canonicalTarget {
-            let desiredNames = Set(world.managedMCPNames)
+            var desiredNames = Set(world.managedMCPNames)
+            if capabilitiesOnly, let source {
+                let configured = source.values["mcp_servers"]?.object ?? [:]
+                desiredNames.formUnion(configured.compactMap { name, value in
+                    guard (try? Self.validateComponent(name)) != nil,
+                          Self.qualifiesForAutomaticMCPSharing(value) else { return nil }
+                    return name
+                })
+            }
             for name in desiredNames { try Self.validateComponent(name) }
             let allNames = desiredNames.union(plan.previousLedger?.entries.keys.map { $0 } ?? [])
             for name in allNames.sorted() {
@@ -452,9 +498,14 @@ actor SharingService {
                 if owned == nil, current != .null, !Self.equal(current, sourceValue) { plan.requiresReview.insert(key) }
             }
         }
-        if !capabilitiesOnly && profile.id != world.memoryOwnerID && !canonicalTarget {
-            plan.desired["memories.generate_memories"] = .bool(false)
-            plan.desired["memories.use_memories"] = .bool(true)
+        if !canonicalTarget {
+            let preservesMemoryOverrides = world.memoryOwnerID == sourceProfile.id
+                && Self.value(in: target.values, key: "memories.generate_memories") != .bool(true)
+                && Self.value(in: target.values, key: "memories.use_memories") != .bool(false)
+            if capabilitiesOnly ? preservesMemoryOverrides : profile.id != world.memoryOwnerID {
+                plan.desired["memories.generate_memories"] = .bool(false)
+                plan.desired["memories.use_memories"] = .bool(true)
+            }
         }
         for (key, value) in plan.desired.sorted(by: { $0.key < $1.key }) {
             let previous = Self.value(in: target.values, key: key)
@@ -600,6 +651,15 @@ actor SharingService {
     static func validateComponent(_ value: String) throws {
         guard !value.isEmpty, value.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-" )).contains($0) }) else { throw DeckError.message("Integration identifiers must contain only letters, numbers, hyphens and underscores.") }
     }
+    static func qualifiesForAutomaticMCPSharing(_ value: JSONValue) -> Bool {
+        guard let fields = value.object, fields["enabled"]?.bool != false,
+              fields["command"] == nil, fields["env_vars"] == nil,
+              let endpoint = fields["url"]?.string, URLComponents(string: endpoint)?.scheme == "https" else {
+            return false
+        }
+        return (try? validateMCP(value)) != nil
+    }
+
     static func validateMCP(_ value: JSONValue) throws {
         if case .null = value { return }
         guard let definition = value.object else { throw DeckError.message("MCP definition must be a table.") }

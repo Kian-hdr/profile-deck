@@ -18,6 +18,19 @@ final class UpdateSafetyTests: XCTestCase {
         XCTAssertFalse(model.hasActiveUpdateWork)
     }
 
+    @MainActor func testQuitWaitsForQueuedRegistrySave() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = try await readyModel(in: directory)
+        model.saveHandoff(Handoff(title: "Keep this during quit"))
+        XCTAssertTrue(model.hasActiveUpdateWork)
+        try await model.prepareForQuit()
+        XCTAssertTrue(model.isPreparingToQuit)
+        XCTAssertFalse(model.hasActiveUpdateWork)
+        let saved = try await DeckStore(directory: directory).load()
+        XCTAssertEqual(saved?.handoffs.first?.title, "Keep this during quit")
+    }
+
     @MainActor func testRunningNativeTaskDoesNotBlockCompanionUpdate() {
         let model = AppModel(demo: true)
         let id = UUID()

@@ -59,27 +59,23 @@ actor CapabilityProvisioning {
         guard !Task.isCancelled else { return false }
 
         if profile.id != source.id {
-            if await runtime(source).state == .closed {
-                do {
-                    let sourcePlugins = try await integrations.installedPlugins(for: source)
-                    let targetConfig = try await sharing.readConfiguration(profile)
-                    let explicitDisables = targetConfig.values["plugins"]?.object ?? [:]
-                    let wanted = sourcePlugins.filter { explicitDisables[$0.source]?.object?["enabled"]?.bool != false }
-                    items += try await integrations.reconcilePlugins(wanted, for: profile)
-                } catch {
-                    items.append(.init(kind: "plugin", name: "Plugin inventory", installation: "retry pending"))
-                }
-                guard !Task.isCancelled else { return false }
-                do {
-                    let result = try await sharing.apply(profile: profile, world: world, allProfiles: profiles, capabilitiesOnly: true)
-                    if result.state != .applied && result.state != .conflict {
-                        items.append(.init(kind: "mcp", name: "Shared configuration", installation: "retry pending"))
-                    }
-                } catch {
+            do {
+                let result = try await sharing.apply(profile: profile, world: world, allProfiles: profiles, capabilitiesOnly: true)
+                if result.state != .applied && result.state != .conflict {
                     items.append(.init(kind: "mcp", name: "Shared configuration", installation: "retry pending"))
                 }
-            } else {
-                items.append(.init(kind: "source", name: "Shared profile", installation: "waiting for source client to close"))
+            } catch {
+                items.append(.init(kind: "mcp", name: "Shared configuration", installation: "retry pending"))
+            }
+            guard !Task.isCancelled else { return false }
+            do {
+                let sourcePlugins = try await integrations.installedPlugins(for: source)
+                let targetConfig = try await sharing.readConfiguration(profile)
+                let explicitDisables = targetConfig.values["plugins"]?.object ?? [:]
+                let wanted = sourcePlugins.filter { explicitDisables[$0.source]?.object?["enabled"]?.bool != false }
+                items += try await integrations.reconcilePlugins(wanted, for: profile)
+            } catch {
+                items.append(.init(kind: "plugin", name: "Plugin inventory", installation: "retry pending"))
             }
         }
 

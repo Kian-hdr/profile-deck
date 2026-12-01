@@ -59,7 +59,7 @@ Profile Deck stays available from the menu bar when the manager window closes. I
 
 ### Background capability setup
 
-Profile Deck checks the registered shared source at startup and after profile or source changes. It links missing shared skills, installs enabled packages from their provider marketplace for each eligible profile, and reconciles approved portable MCP definitions. Existing profile-specific settings and explicit disables take precedence. Changes that require a closed native client wait until it closes normally.
+Profile Deck checks the registered shared source at startup and after profile or source changes. It links missing shared skills, installs enabled packages from their provider marketplace for each eligible profile, and reconciles eligible HTTPS MCP definitions plus explicitly shared local definitions. Existing profile-specific settings and explicit disables take precedence. Changes that require a closed native client wait until it closes normally.
 
 Each account uses its own existing authorization. A provider may require an account sign-in to connect a server for the first time. Run `./script/capability_status.sh` to see installation, tool discovery, and authorization evidence separately. A receipt or a reported OAuth token does not prove a tool works in an active task.
 

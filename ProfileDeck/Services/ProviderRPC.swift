@@ -46,7 +46,7 @@ enum ProviderRPCError: Error, LocalizedError, Sendable {
 
 /// A short-lived account reader or closed-profile administration session. Neither observes desktop tasks.
 actor ProviderRPC {
-    enum Purpose: Sendable { case configuration, accountUsage, mcpOAuth }
+    enum Purpose: Sendable { case configuration, accountUsage, mcpOAuth, capabilityInventory }
     private let profile: Profile
     private let purpose: Purpose
     private var transport: ProviderTransport?
@@ -61,9 +61,11 @@ actor ProviderRPC {
         switch purpose {
         case .accountUsage: allowed = ["account/read", "account/rateLimits/read"]
         case .configuration: allowed = ["config/read", "configRequirements/read", "config/batchWrite", "config/value/write", "account/read"]
+        case .capabilityInventory: allowed = ["plugin/list"]
         case .mcpOAuth: allowed = ["config/read", "mcpServerStatus/list", "mcpServer/oauth/login"]
         }
         guard allowed.contains(method) else { return false }
+        if purpose == .capabilityInventory { return params == .object(["forceRefetch": .bool(false)]) }
         if purpose == .accountUsage {
             return method == "account/read"
                 ? params == .object(["refreshToken": .bool(false)])
@@ -123,9 +125,14 @@ actor ProviderRPC {
     private func exchange(_ transport: ProviderTransport, method: String, params: JSONValue) async throws -> JSONValue {
         sequence += 1
         let id = sequence
-        return try await Task.detached(priority: .utility) {
+        let request = Task.detached(priority: .utility) {
             try transport.request(id: id, method: method, params: params)
-        }.value
+        }
+        return try await withTaskCancellationHandler {
+            try await request.value
+        } onCancel: {
+            request.cancel()
+        }
     }
 
     func close() async {
@@ -209,6 +216,7 @@ private final class ProviderTransport: @unchecked Sendable {
         let deadline = ProcessInfo.processInfo.systemUptime + 20
         var bytes = [UInt8](repeating: 0, count: 16384)
         while ProcessInfo.processInfo.systemUptime < deadline {
+            try Task.checkCancellation()
             // Discard diagnostics rather than retaining provider output that can contain private state.
             for _ in 0..<64 {
                 if Darwin.read(errors.fileHandleForReading.fileDescriptor, &bytes, bytes.count) <= 0 { break }

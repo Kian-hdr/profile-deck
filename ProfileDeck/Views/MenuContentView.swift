@@ -297,7 +297,7 @@ private struct MenuProfileRow: View {
             .padding(10)
             .frame(minHeight: height, alignment: .top)
             .frame(maxWidth: .infinity, alignment: .topLeading)
-                .background(hovering || selected ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .background(hovering || selected ? ProfileHighlight.fill : .clear, in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { hovering = $0 }
         .accessibilityLabel("\(isOpen ? "Focus" : "Open") \(profile.name)")

@@ -96,6 +96,10 @@ struct HealthLabel: View {
     var body: some View { Label(state.rawValue, systemImage: symbol).foregroundStyle(state == .error || state == .conflict ? Color.orange : Color.secondary).font(.caption) }
     private var symbol: String { switch state { case .shared: "checkmark.circle"; case .pending: "arrow.clockwise"; case .signIn: "key"; case .conflict, .error: "exclamationmark.triangle"; case .unavailable: "minus.circle"; case .unchecked: "questionmark.circle" } }
 }
+enum ProfileHighlight {
+    static var fill: Color { Color.primary.opacity(0.08) }
+}
+
 enum ProfileAccent: String, CaseIterable {
     case blue, green, orange, purple, pink, gray
 

@@ -51,6 +51,7 @@ import Observation
     @ObservationIgnored private var startup: Task<Void,Never>?
     @ObservationIgnored private var bootstrapTask: Task<Void,Never>?
     private(set) var registryLoaded = false
+    private(set) var isPreparingToQuit = false
     @ObservationIgnored private var canSave = true
     @ObservationIgnored private var revision: UInt64 = 0
     @ObservationIgnored private var refreshing = false
@@ -128,6 +129,11 @@ import Observation
             queueCapabilities()
             await refresh()
         }
+        startUsageMonitoring()
+    }
+
+    private func startUsageMonitoring() {
+        guard !isPreparingToQuit, monitor == nil else { return }
         monitor = Task { [weak self] in
             while !Task.isCancelled {
                 let seconds = max(30, self?.deck.settings.refreshSeconds ?? 60)
@@ -139,6 +145,7 @@ import Observation
     }
 
     private func startCapabilityMonitoring() {
+        guard !isPreparingToQuit, capabilityTimer == nil else { return }
         capabilityTimer = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
@@ -149,7 +156,7 @@ import Observation
     }
 
     private func queueCapabilities() {
-        guard registryLoaded, canSave, !isDemo, capabilityTask == nil else { return }
+        guard registryLoaded, canSave, !isDemo, !isPreparingToQuit, capabilityTask == nil else { return }
         capabilityTask = Task { [weak self] in
             guard let self else { return }
             defer { capabilityTask = nil }
@@ -199,7 +206,7 @@ import Observation
         }
     }
     func refresh() async {
-        guard !refreshing, !isDemo else { return }; refreshing = true
+        guard !refreshing, !isDemo, !isPreparingToQuit else { return }; refreshing = true
         defer { refreshing = false }
         var usageChanged = false
         for profile in deck.profiles {
@@ -208,6 +215,7 @@ import Observation
             // Short-lived account readers never observe or resume native tasks.
             if usageChecks[profile.id].map({ $0.next <= Date() }) ?? true {
                 let value = await native.usage(profile: profile)
+                guard !Task.isCancelled, !isPreparingToQuit else { return }
                 // A profile can be edited or unregistered while the read is suspended.
                 guard let profileIndex = deck.profiles.firstIndex(where: { $0.id == profile.id }),
                       deck.profiles[profileIndex].canonicalHome == profile.canonicalHome,
@@ -238,31 +246,41 @@ import Observation
                     } else { deck.usage[index] = value }
                 } else { deck.usage.append(value) }
             }
-            if let value = deck.usage.first(where: { $0.profileID == profile.id }),
-               let index = runtime[profile.id]?.capabilities.firstIndex(where: { $0.id == "usage" }) {
-                runtime[profile.id]?.capabilities[index] = Capability(id: "usage",
-                    available: value.isFresh() || (value.apiSpend != nil && value.error == nil),
-                    detail: value.error ?? (value.apiSpend != nil ? "Organization costs from the selected Prompt Balance cache. Native task observation is separate." : "Account quota read from OpenAI. Native task observation is separate."))
-            }
+            if let snapshot = runtime[profile.id] { publishRuntime(snapshot) }
         }
         processNotifications()
         if usageChanged { persist() }
     }
+    private func publishRuntime(_ incoming: RuntimeSnapshot) {
+        var snapshot = incoming
+        if let value = deck.usage.first(where: { $0.profileID == snapshot.profileID }),
+           let index = snapshot.capabilities.firstIndex(where: { $0.id == "usage" }) {
+            snapshot.capabilities[index] = Capability(id: "usage",
+                available: value.isFresh() || (value.apiSpend != nil && value.error == nil),
+                detail: value.error ?? (value.apiSpend != nil
+                    ? "Organization costs from the selected Prompt Balance cache."
+                    : "Account quota read from OpenAI."))
+        }
+        guard runtime[snapshot.profileID]?.hasSameDisplayState(as: snapshot) != true else { return }
+        runtime[snapshot.profileID] = snapshot
+    }
+
     /// Process state is cheap to reconcile and should not wait for account usage reads.
     func refreshRuntime() async {
-        guard !isDemo, !refreshingRuntime else { return }
+        guard !isDemo, !refreshingRuntime, !isPreparingToQuit else { return }
         refreshingRuntime = true
         defer { refreshingRuntime = false }
         var needsCapabilities = false
         for profile in deck.profiles {
             guard !Task.isCancelled else { return }
             let snapshot = await native.inspect(profile: profile)
+            guard !Task.isCancelled, !isPreparingToQuit else { return }
             guard let current = deck.profiles.first(where: { $0.id == profile.id }),
                   current.canonicalHome == profile.canonicalHome,
                   current.canonicalData == profile.canonicalData,
                   current.appPath == profile.appPath else { continue }
             let previousState = runtime[profile.id]?.state
-            runtime[profile.id] = snapshot
+            publishRuntime(snapshot)
             if snapshot.state == .closed && pendingNativeMenuBarIconIDs.contains(profile.id) {
                 await applyNativeMenuBarIconPreference(for: current)
             }
@@ -281,7 +299,7 @@ import Observation
         if needsCapabilities { queueCapabilities() }
     }
     func startRuntimeMonitoring() {
-        guard nativeLifecycleObservers.isEmpty else { return }
+        guard !isPreparingToQuit, nativeLifecycleObservers.isEmpty else { return }
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             nativeLifecycleObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] event in
@@ -348,18 +366,43 @@ import Observation
     func stopMonitoring() {
         monitor?.cancel(); startup?.cancel(); runtimeMonitor?.cancel(); runtimeRecheck?.cancel()
         capabilityTimer?.cancel(); capabilityTask?.cancel()
-        monitor=nil; startup=nil; runtimeMonitor=nil; runtimeRecheck=nil
+        monitor=nil; startup=nil; runtimeMonitor=nil; runtimeRecheck=nil; capabilityTimer=nil
         for observer in nativeLifecycleObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         nativeLifecycleObservers.removeAll()
     }
-    func flushForExit() async throws {
+    func prepareForQuit() async throws {
+        isPreparingToQuit = true
+        stopMonitoring()
+        let deadline = ContinuousClock.now + .seconds(60)
+        while hasActiveUpdateWork {
+            guard ContinuousClock.now < deadline else {
+                throw DeckError.message("Profile Deck could not finish its current operation before quitting.")
+            }
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        if registryLoaded && !canSave {
+            throw DeckError.message(storageFailure ?? "The profile registry could not be saved.")
+        }
+        try await flushForExit(releaseLock: false)
+    }
+
+    func resumeAfterCancelledQuit() {
+        isPreparingToQuit = false
+        guard registryLoaded, canSave, !isDemo else { return }
+        startRuntimeMonitoring()
+        startUsageMonitoring()
+        startCapabilityMonitoring()
+    }
+
+    func flushForExit(releaseLock: Bool = true) async throws {
         guard canSave, !isDemo, registryLoaded else { return }
-        defer { managerLock = nil }
+        defer { if releaseLock { managerLock = nil } }
         try acquireManagerStorage()
         revision += 1
         try await store.save(deck,revision:revision)
     }
     func open(_ profile: Profile, userInitiated: Bool = true, onFailure: (@MainActor () -> Void)? = nil) {
+        guard !isPreparingToQuit else { return }
         guard storageAvailable else { errorMessage = "Restore the manager database before opening profiles. Existing native instances remain available independently."; onFailure?(); return }
         guard !isDemo else { errorMessage = "Demo profiles are illustrative. Open the regular app to adopt native profiles."; onFailure?(); return }
         guard !opening.contains(profile.id) else { return }; opening.insert(profile.id)
@@ -398,6 +441,7 @@ import Observation
         }
     }
     func activateFloatingTab(_ profile: Profile) {
+        guard !isPreparingToQuit else { return }
         guard storageAvailable, !isDemo else { return }
         guard !opening.contains(profile.id) else { return }
         selectedProfileID = profile.id

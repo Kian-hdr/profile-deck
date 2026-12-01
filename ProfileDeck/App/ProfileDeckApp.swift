@@ -83,16 +83,17 @@ import AppKit
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !model.hasActiveUpdateWork, !SoftwareUpdateStore.hasOpenEditor() else {
-            model.errorMessage = "Finish editing or wait for Profile Deck to finish saving before quitting."
+        if model.isPreparingToQuit { return .terminateLater }
+        guard !SoftwareUpdateStore.hasOpenEditor() else {
             openManager()
             return .terminateCancel
         }
         Task {
             do {
-                try await model.flushForExit()
-                sender.reply(toApplicationShouldTerminate: !model.hasActiveUpdateWork && !SoftwareUpdateStore.hasOpenEditor())
+                try await model.prepareForQuit()
+                sender.reply(toApplicationShouldTerminate: true)
             } catch {
+                model.resumeAfterCancelledQuit()
                 model.report(error)
                 openManager()
                 sender.reply(toApplicationShouldTerminate: false)
@@ -142,6 +143,7 @@ private struct ManagerScene: View {
 
     var body: some View {
         RootView(model: delegate.model)
+            .disabled(delegate.model.isPreparingToQuit)
             .frame(minWidth: 620, idealWidth: 650, maxWidth: 760,
                    minHeight: 410, idealHeight: 470, maxHeight: 620)
             .background(ManagerWindowMarker(delegate: delegate))

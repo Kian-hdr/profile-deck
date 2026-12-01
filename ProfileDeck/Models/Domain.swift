@@ -60,7 +60,7 @@ struct Capability: Identifiable, Codable, Sendable {
     var detail: String
     var checkedAt = Date()
 }
-struct NativeWindow: Identifiable, Codable, Sendable { var id: Int; var title: String }
+struct NativeWindow: Identifiable, Codable, Equatable, Sendable { var id: Int; var title: String }
 struct RuntimeSnapshot: Codable, Sendable {
     var profileID: UUID
     var state: ProcessState = .unknown
@@ -71,6 +71,16 @@ struct RuntimeSnapshot: Codable, Sendable {
     var capabilities: [Capability] = []
     var checkedAt = Date()
     var detail = "Not checked"
+
+    func hasSameDisplayState(as other: Self) -> Bool {
+        profileID == other.profileID && state == other.state && pid == other.pid
+            && processStart == other.processStart && appVersion == other.appVersion
+            && windows == other.windows && detail == other.detail
+            && capabilities.count == other.capabilities.count
+            && zip(capabilities, other.capabilities).allSatisfy {
+                $0.id == $1.id && $0.available == $1.available && $0.detail == $1.detail
+            }
+    }
 }
 struct SharedWorld: Codable, Sendable {
     var version = 1

@@ -125,9 +125,16 @@ actor IntegrationService {
     }
 
     func installedPlugins(for profile: Profile) async throws -> [IntegrationStatus] {
-        let lock = try ProfileOperationLock(home: profile.canonicalHome)
-        defer { withExtendedLifetime(lock) {} }
-        return try await packageInventory(profile)
+        let client = ProviderRPC(profile: profile, purpose: .capabilityInventory)
+        do {
+            let receipt = try await client.call(method: "plugin/list", params: .object(["forceRefetch": .bool(false)]))
+            await client.close()
+            guard receipt["marketplaces"].array != nil else { throw ProviderRPCError.malformed }
+            return Self.decodePlugins(receipt, profile: profile)
+        } catch {
+            await client.close()
+            throw error
+        }
     }
 
     func reconcilePlugins(_ desired: [IntegrationStatus], for profile: Profile) async throws -> [CapabilityProvisioning.Item] {

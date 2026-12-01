@@ -145,6 +145,41 @@ final class SharingServiceTests: XCTestCase {
         XCTAssertEqual(writes, 0)
     }
 
+    func testAutomaticSharingUsesOpenSourceAndPreservesTargetOverrides() async throws {
+        let (root, source, target, world) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let provider = FixtureConfiguration()
+        let shared: JSONValue = .object(["url": .string("https://fixture.example/mcp")])
+        let independent: JSONValue = .object(["url": .string("https://override.example/mcp")])
+        let disabled: JSONValue = .object(["url": .string("https://fixture.example/mcp"), "enabled": .bool(false)])
+        await provider.set(profile: target, key: "mcp_servers", value: .object(["independent": independent, "disabled": disabled]))
+        let service = SharingService(recoveryRoot: root.appendingPathComponent("recovery"), runtime: {
+            RuntimeSnapshot(profileID: $0.id, state: $0.id == source.id ? .open : .closed)
+        }, readOpenSource: { profile in
+            XCTAssertEqual(profile.id, source.id)
+            return ["mcp_servers": .object([
+                "portable": shared, "independent": shared, "disabled": shared,
+                "credential": .object(["url": .string("https://fixture.example/mcp?token=fixture")]),
+                "localScript": .object(["command": .string("/bin/sh")])
+            ])]
+        }, rpc: { profile, method, params in
+            XCTAssertEqual(profile.id, target.id)
+            return try await provider.call(profile, method, params)
+        })
+        let applied = try await service.apply(profile: target, world: world, allProfiles: [source, target], capabilitiesOnly: true)
+        XCTAssertEqual(applied.state, .applied)
+        let mcp = await provider.value(profile: target, key: "mcp_servers")
+        XCTAssertEqual(mcp.object, ["portable": shared, "independent": independent, "disabled": disabled])
+        let memory = await provider.value(profile: target, key: "memories.generate_memories")
+        XCTAssertEqual(memory, .bool(false))
+        let memoryPath = URL(fileURLWithPath: target.homePath).appendingPathComponent("memories")
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: memoryPath.path), source.homePath + "/memories")
+        let repeated = try await service.apply(profile: target, world: world, allProfiles: [source, target], capabilitiesOnly: true)
+        XCTAssertNil(repeated.recoveryPath)
+        let writes = await provider.writeCount
+        XCTAssertEqual(writes, 1)
+    }
+
     func testManagedMCPRemovalPreservesUnrelatedDefinition() async throws {
         let (root, source, target, initialWorld) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
