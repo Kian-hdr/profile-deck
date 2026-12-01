@@ -3,7 +3,6 @@ import AppKit
 
 struct MenuContentView: View {
     var model: AppModel
-    @Environment(\.openWindow) private var openWindow
     @State private var profileOrder: [UUID] = []
     @State private var search = ""
     @State private var selectedID: UUID?
@@ -146,7 +145,10 @@ struct MenuContentView: View {
         menuWindow.dismiss()
         model.open(profile, onFailure: showManager)
     }
-    private func showManager() { menuWindow.dismiss(); openWindow(id: "manager"); showProfileDeckManager() }
+    private func showManager() {
+        menuWindow.dismiss()
+        NotificationCenter.default.post(name: .deckShowManager, object: nil)
+    }
     private func usageText(_ profile: Profile, now: Date) -> (summary: String, detail: String) {
         let snapshot = model.deck.usage.first { $0.profileID == profile.id }
         let unread = model.deck.tasks.contains { $0.profileID == profile.id && $0.unread } ? "Unread update · " : ""

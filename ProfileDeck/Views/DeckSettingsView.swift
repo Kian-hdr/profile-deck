@@ -6,7 +6,6 @@ struct DeckSettingsView: View {
     @State private var windowAccess = AXIsProcessTrusted()
     var body: some View {
         general
-            .frame(width: 480, height: 500)
             .onAppear { model.refreshLoginItemStatus() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 windowAccess = AXIsProcessTrusted()
@@ -24,7 +23,6 @@ struct DeckSettingsView: View {
                     set: { model.setLaunchAtLogin($0) }
                 )).disabled(model.isDemo || model.isLoading)
                 loginItemStatus
-                Text("Enabled by default for new installations. You can turn it off here at any time.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Appearance") {
                 Picker("Appearance", selection: binding(\.appearance)) { ForEach(["System", "Light", "Dark"], id: \.self) { Text($0).tag($0) } }
@@ -32,11 +30,8 @@ struct DeckSettingsView: View {
                     get: { model.deck.settings.usesHighContrastTabs },
                     set: { var settings=model.deck.settings; settings.highContrastDark=$0; model.updateSettings(settings) }
                 ))
-                Text("Adds a darker, higher-contrast style to the floating profile tab bar. The manager and menu-bar popover keep their normal appearance.")
-                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Show floating profile tabs", isOn: binding(\.showFloatingTabs))
                 Button("Reset floating tabs position") { NotificationCenter.default.post(name: .deckResetTabs, object: nil) }
-                Text("Profile Deck stays in the menu bar. Minimizing floating tabs shows a temporary Dock icon so you can restore them.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Storage") {
                 Toggle("Show profile names in the Dock", isOn: Binding(
@@ -51,8 +46,6 @@ struct DeckSettingsView: View {
                     get: { !model.deck.profiles.isEmpty && model.deck.profiles.allSatisfy { $0.nativeMenuBarIconVisible ?? true } },
                     set: { model.setAllNativeMenuBarIcons($0) }
                 ))
-                Button("Hide all icons") { model.setAllNativeMenuBarIcons(false) }
-                    .disabled(model.deck.profiles.isEmpty || model.deck.profiles.allSatisfy { $0.nativeMenuBarIconVisible == false })
                 ForEach(model.deck.profiles) { profile in
                     HStack {
                         Toggle(profile.name, isOn: Binding(

@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.3.0 (build 45, local)
+## 0.3.0 (build 46, local)
 
-A compact profile switcher with one-click activation, nickname and color editing across the manager and switchers, separate Settings, and Dock presence while the manager is open. Shared capability setup runs in the background, with per-profile provider status available through the local CLI.
+A compact profile switcher with one-click activation, nickname and color editing across the manager and switchers, usage meters and Settings in the same window, and Dock presence while the manager is open. Shared capability setup runs in the background, with per-profile provider status available through the local CLI.
 
 ## Local repair (28 Sep 2026)
 

@@ -1,16 +1,6 @@
 import SwiftUI
 import AppKit
 
-@MainActor
-func showProfileDeckManager() {
-    NSApp.setActivationPolicy(.regular)
-    NSApp.activate()
-    if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "manager" }) {
-        window.deminiaturize(nil)
-        window.makeKeyAndOrderFront(nil)
-    }
-}
-
 @MainActor final class DeckAppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     let isTestHost = ProcessInfo.processInfo.environment.keys.contains { $0.hasPrefix("XCTest") }
@@ -18,6 +8,8 @@ func showProfileDeckManager() {
     private var panels: PanelController?
     private var observers: [NSObjectProtocol] = []
     private var managerAction: OpenWindowAction?
+    private weak var managerWindow: NSWindow?
+    private var managerWindowDelegate: ManagerWindowDelegate?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !isTestHost else { return }
@@ -38,13 +30,6 @@ func showProfileDeckManager() {
                 if opensProfile { self.model.open(profile) } else { self.openManager() }
             }
         })
-        observers.append(center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
-            guard let window = note.object as? NSWindow else { return }
-            MainActor.assumeIsolated {
-                guard window.identifier?.rawValue == "manager" else { return }
-                NSApp.setActivationPolicy(PanelController.tabsMinimizedToDock ? .regular : .accessory)
-            }
-        })
         Task {
             await model.bootstrap()
             let controller = PanelController(model: model)
@@ -59,9 +44,29 @@ func showProfileDeckManager() {
         NSApp.setActivationPolicy(.regular)
     }
 
+    func registerManagerWindow(_ window: NSWindow) {
+        guard managerWindow !== window else { return }
+        let controller = ManagerWindowDelegate(previous: window.delegate)
+        managerWindow = window
+        managerWindowDelegate = controller
+        window.delegate = controller
+        window.identifier = NSUserInterfaceItemIdentifier("manager")
+    }
+
+    func showSettings() {
+        model.section = .settings
+        openManager()
+    }
+
     private func openManager() {
-        managerAction?(id: "manager")
-        showProfileDeckManager()
+        NSApp.setActivationPolicy(.regular)
+        if let managerWindow {
+            managerWindow.deminiaturize(nil)
+            managerWindow.makeKeyAndOrderFront(nil)
+        } else {
+            managerAction?(id: "manager")
+        }
+        NSApp.activate()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -104,11 +109,14 @@ func showProfileDeckManager() {
         Window("Profile Deck", id: "manager") {
             ManagerScene(delegate: delegate)
         }
-        .defaultSize(width: 470, height: 280)
+        .defaultSize(width: 650, height: 470)
         .windowResizability(.contentSize)
         .windowToolbarStyle(.unified)
         .defaultLaunchBehavior(delegate.isTestHost ? .suppressed : .presented)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { delegate.showSettings() }.keyboardShortcut(",")
+            }
             CommandGroup(after: .newItem) {
                 Button("Quick Switch…") {
                     NotificationCenter.default.post(name: .deckShowSwitcher, object: nil)
@@ -122,7 +130,6 @@ func showProfileDeckManager() {
                 }
             }
         }
-        Settings { DeckSettingsView(model: delegate.model) }
         MenuBarExtra("Profile Deck", systemImage: "person.crop.rectangle.stack") {
             MenuContentView(model: delegate.model)
         }.menuBarExtraStyle(.window)
@@ -135,21 +142,59 @@ private struct ManagerScene: View {
 
     var body: some View {
         RootView(model: delegate.model)
-            .frame(width: 470, height: min(420, max(220, 95 + CGFloat(delegate.model.deck.profiles.count) * 56)))
-            .background(ManagerWindowMarker())
+            .frame(minWidth: 620, idealWidth: 650, maxWidth: 760,
+                   minHeight: 410, idealHeight: 470, maxHeight: 620)
+            .background(ManagerWindowMarker(delegate: delegate))
             .onAppear { delegate.registerManagerAction(openWindow) }
     }
 }
 
 
+@MainActor private final class ManagerWindowDelegate: NSObject, NSWindowDelegate {
+    // Objective-C introspection may query this weak forwarding reference
+    // without entering Swift's main actor. Window callbacks stay on AppKit's main thread.
+    nonisolated(unsafe) private weak var previous: (any NSWindowDelegate)?
+
+    init(previous: (any NSWindowDelegate)?) { self.previous = previous }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard sender.attachedSheet == nil else { return false }
+        // Keep the SwiftUI scene alive so a Dock, Finder, or menu-bar reopen
+        // can order the same window forward while the accessory app keeps running.
+        sender.orderOut(nil)
+        NSApp.setActivationPolicy(PanelController.tabsMinimizedToDock ? .regular : .accessory)
+        return false
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || previous?.responds(to: selector) == true
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? {
+        previous?.responds(to: selector) == true ? previous : super.forwardingTarget(for: selector)
+    }
+}
+
 private struct ManagerWindowMarker: NSViewRepresentable {
-    func makeNSView(context: Context) -> MarkerView { MarkerView() }
+    let delegate: DeckAppDelegate
+
+    func makeNSView(context: Context) -> MarkerView { MarkerView(delegate: delegate) }
     func updateNSView(_ view: MarkerView, context: Context) {}
 
     final class MarkerView: NSView {
+        weak var deckDelegate: DeckAppDelegate?
+
+        init(delegate: DeckAppDelegate) {
+            deckDelegate = delegate
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            window?.identifier = NSUserInterfaceItemIdentifier("manager")
+            guard let window else { return }
+            deckDelegate?.registerManagerWindow(window)
         }
     }
 }

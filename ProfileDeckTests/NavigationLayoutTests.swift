@@ -4,20 +4,20 @@ import XCTest
 @testable import ProfileDeck
 
 final class NavigationLayoutTests: XCTestCase {
-    @MainActor func testCompactManagerHostsProfilesAtSmallWindowSizes() async throws {
+    @MainActor func testProfilesAndSettingsShareWindowAtSupportedSizes() async throws {
         let model = AppModel(demo: true)
         await model.bootstrap()
         let profiles = model.deck.profiles
         XCTAssertGreaterThan(profiles.count, 1)
         let host = NSHostingView(rootView: RootView(model: model))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 370, height: 230),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 470),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFront(nil)
         defer { window.close() }
 
-        for size in [NSSize(width: 320, height: 175), NSSize(width: 430, height: 410)] {
+        for size in [NSSize(width: 620, height: 410), NSSize(width: 760, height: 620)] {
             window.setContentSize(size)
             for profile in profiles.prefix(3) {
                 model.selectedProfileID = profile.id
@@ -27,6 +27,12 @@ final class NavigationLayoutTests: XCTestCase {
                 XCTAssertEqual(host.bounds.width, size.width, accuracy: 1)
                 XCTAssertEqual(host.bounds.height, size.height, accuracy: 1)
             }
+            model.section = .settings
+            try await Task.sleep(for: .milliseconds(60))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertTrue(window.contentView === host)
+            XCTAssertEqual(host.bounds.width, size.width, accuracy: 1)
+            model.section = .profiles
         }
     }
 }
