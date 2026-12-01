@@ -173,12 +173,16 @@ import Observation
             for profile in profiles {
                 guard !Task.isCancelled else { return }
                 guard !opening.contains(profile.id), capabilityChecks[profile.id].map({ $0.next <= Date() }) ?? true,
-                      deck.profiles.contains(where: { $0.id == profile.id && $0.homePath == profile.homePath && $0.dataPath == profile.dataPath && $0.appPath == profile.appPath }) else { continue }
+                      deck.profiles.contains(where: {
+                          $0.id == profile.id && $0.homePath == profile.homePath && $0.dataPath == profile.dataPath
+                              && $0.appPath == profile.appPath && $0.automaticSharing == profile.automaticSharing
+                      }) else { continue }
                 capabilityProfileID = profile.id
                 beginUpdateWork()
                 let complete = await provisioning.reconcile(profile, world: world, profiles: profiles)
                 endUpdateWork()
                 capabilityProfileID = nil
+                guard !Task.isCancelled else { return }
                 let failures = complete ? 0 : min(5, (capabilityChecks[profile.id]?.failures ?? 0) + 1)
                 let delay = complete ? 900 : min(900, 30 * pow(2, Double(failures)))
                 capabilityChecks[profile.id] = (Date().addingTimeInterval(delay), failures)
@@ -448,7 +452,7 @@ import Observation
             catch { report(error) }
         }
     }
-    @discardableResult func addProfile(name: String, authMode: AuthMode, homePath: String, dataPath: String, adoptExisting: Bool, color: String = "blue", startAtLogin: Bool = false) async throws -> Profile {
+    @discardableResult func addProfile(name: String, authMode: AuthMode, homePath: String, dataPath: String, adoptExisting: Bool, color: String = "blue", startAtLogin: Bool = false, automaticSharing: Bool = true) async throws -> Profile {
         beginUpdateWork(); defer { endUpdateWork() }
         try requireLiveOperation()
         let managerRoot = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Profile Deck/Profiles")
@@ -458,6 +462,7 @@ import Observation
                               dataPath: dataPath.isEmpty ? managerRoot.appendingPathComponent(id.uuidString + "/data").path : dataPath)
         profile.color = color; profile.createdByDeck = !adoptExisting; profile.manualOrder = deck.profiles.count
         profile.startAtLogin = startAtLogin
+        profile.automaticSharing = automaticSharing
         profile.localThreadLinksEnabled = true
         try DeckLogic.validateProfile(profile, against: deck.profiles)
         if !adoptExisting {
@@ -516,6 +521,13 @@ import Observation
                 }
                 deck.profiles[i] = updated
                 persist()
+                if previous.automaticallySharesResources != updated.automaticallySharesResources {
+                    capabilityChecks[profile.id] = nil
+                    if capabilityProfileID == profile.id {
+                        capabilityTask?.cancel()
+                    }
+                    queueCapabilities()
+                }
             }
         } catch { report(error) }
     }

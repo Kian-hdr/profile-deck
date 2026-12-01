@@ -9,6 +9,7 @@ struct ProfileEditor: View {
     @State private var home = ""
     @State private var data = ""
     @State private var adopting = false
+    @State private var automaticSharing = true
     @State private var billingSourceID = ""
     @State private var billingSources: [BillingSource] = []
     @State private var busy = false
@@ -50,8 +51,13 @@ struct ProfileEditor: View {
                     }
                 }
             }
+            Toggle("Automatically connect shared resources", isOn: $automaticSharing)
+                .help("Connect shared skills and eligible integrations to this profile.")
             if existing == nil {
-                Toggle("Use existing profile folders", isOn: $adopting)
+                Picker("Profile folders", selection: $adopting) {
+                    Text("Automatic").tag(false)
+                    Text("Choose existing folders…").tag(true)
+                }
                 if adopting {
                     PathPicker(title: "Profile home", path: $home)
                     PathPicker(title: "Application data", path: $data)
@@ -87,6 +93,7 @@ struct ProfileEditor: View {
         .onAppear {
             name = existing?.name ?? ""
             billingSourceID = existing?.billingSourceID ?? ""
+            automaticSharing = existing?.automaticallySharesResources ?? true
             if let existing {
                 accent = ProfileAccent(rawValue: existing.color) ?? .blue
             } else {
@@ -124,6 +131,7 @@ struct ProfileEditor: View {
                     }
                     profile.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
                     profile.color = accent.rawValue
+                    profile.automaticSharing = automaticSharing
                     model.update(profile)
                     let sourceID = billingSourceID.isEmpty ? nil : billingSourceID
                     if sourceID != profile.billingSourceID {
@@ -132,7 +140,8 @@ struct ProfileEditor: View {
                     dismiss()
                 } else {
                     let profile = try await model.addProfile(name: name, authMode: .subscription,
-                        homePath: adopting ? home : "", dataPath: adopting ? data : "", adoptExisting: adopting, color: accent.rawValue)
+                        homePath: adopting ? home : "", dataPath: adopting ? data : "", adoptExisting: adopting,
+                        color: accent.rawValue, automaticSharing: automaticSharing)
                     dismiss()
                     if profile.createdByDeck { model.open(profile) }
                 }

@@ -32,6 +32,9 @@ actor CapabilityProvisioning {
 
     func reconcile(_ profile: Profile, world: SharedWorld, profiles: [Profile]) async -> Bool {
         guard !Task.isCancelled else { return false }
+        guard profile.automaticallySharesResources else {
+            return publish(profile, [.init(kind: "profile", name: "Shared resources", installation: "automatic setup disabled")])
+        }
         let canonicalHome = NativeAdapter.canonical(world.sourceHome)
         guard let source = profiles.first(where: { $0.canonicalHome == canonicalHome }),
               world.memoryOwnerID == nil || world.memoryOwnerID == source.id else {

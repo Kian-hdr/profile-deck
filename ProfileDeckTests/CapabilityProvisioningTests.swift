@@ -25,6 +25,31 @@ final class CapabilityProvisioningTests: XCTestCase {
         XCTAssertEqual(byName["signedIn"]?.discovery, "no tools reported")
     }
 
+    func testOptOutPublishesStateWithoutConnectingResources() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var profile = Profile(name: "Opt-out", homePath: root.appendingPathComponent("home").path,
+                              dataPath: root.appendingPathComponent("data").path)
+        profile.createdByDeck = true
+        profile.automaticSharing = false
+        let sharing = SharingService(recoveryRoot: root.appendingPathComponent("recovery"))
+        let bootstrap = try await sharing.prepareNewProfileSources(profile: profile, world: .initial)
+        XCTAssertNil(bootstrap)
+        let worker = CapabilityProvisioning(directory: root, sharing: sharing, runtime: {
+            XCTFail("Opted-out profiles must not start provider setup")
+            return RuntimeSnapshot(profileID: $0.id, state: .closed)
+        })
+        let complete = await worker.reconcile(profile, world: .initial, profiles: [profile])
+        XCTAssertTrue(complete)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let report = try decoder.decode([CapabilityProvisioning.Report].self,
+            from: Data(contentsOf: root.appendingPathComponent("capability-status.json")))
+        XCTAssertEqual(report.first?.items.first?.installation, "automatic setup disabled")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: profile.homePath))
+    }
+
     func testSkillLinkIsIdempotentAndPreservesIndependentContent() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

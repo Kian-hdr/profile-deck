@@ -30,7 +30,7 @@ actor SharingService {
     /// Bootstrap shared paths before any provider helper can create default skills.
     /// Only manager-owned, closed profiles qualify; independent content is preserved.
     func prepareNewProfileSources(profile: Profile, world: SharedWorld) async throws -> ConfigurationTransaction? {
-        guard profile.createdByDeck else { return nil }
+        guard profile.createdByDeck, profile.automaticallySharesResources else { return nil }
         let marker = URL(fileURLWithPath: profile.homePath).appendingPathComponent(".profile-deck-owner")
         guard (try? String(contentsOf: marker, encoding: .utf8)) == profile.id.uuidString else {
             throw DeckError.message("The profile folder is not owned by Profile Deck. Adopt it explicitly.")

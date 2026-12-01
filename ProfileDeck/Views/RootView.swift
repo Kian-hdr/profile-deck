@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootView: View {
     @Bindable var model: AppModel
+    @State private var selectedProfileID: UUID?
     @State private var addingProfile = false
     @State private var editingProfile: Profile?
     @State private var removingProfile: Profile?
@@ -68,19 +69,15 @@ struct RootView: View {
             ContentUnavailableView("Profile storage unavailable", systemImage: "externaldrive.badge.exclamationmark",
                                    description: Text(model.storageFailure ?? "Reopen Profile Deck to retry."))
         } else if !profiles.isEmpty {
-            List {
-                ForEach(profiles) { profile in
-                    profileRow(profile)
-                        .contextMenu {
-                            Button("Remove Registration…", role: .destructive) {
-                                removingProfile = profile
-                            }
-                        }
-                }
-                .onMove(perform: reorder)
-            }
+            profileList
             .listStyle(.inset)
             .accessibilityLabel("Profiles")
+            .onKeyPress(.return) {
+                guard let profile = profiles.first(where: { $0.id == selectedProfileID }),
+                      !model.opening.contains(profile.id) else { return .ignored }
+                activate(profile)
+                return .handled
+            }
         } else if model.isLoading || !model.registryLoaded {
             ProgressView("Loading profiles…")
         } else {
@@ -89,6 +86,37 @@ struct RootView: View {
             } actions: {
                 Button("Add Profile") { addingProfile = true }
             }
+        }
+    }
+
+    @ViewBuilder private var profileList: some View {
+        if #available(macOS 27, *) {
+            List(selection: $selectedProfileID) {
+                profileRows.reorderable()
+            }
+            .reorderContainer(for: Profile.self) { difference in
+                guard let id = difference.sources.first else { return }
+                switch difference.destination.position {
+                case .before(let next): reorder(id, before: next)
+                case .end: reorder(id, before: nil)
+                }
+            }
+        } else {
+            List(selection: $selectedProfileID) {
+                profileRows.onMove(perform: reorder)
+            }
+        }
+    }
+
+    private var profileRows: some DynamicViewContent {
+        ForEach(profiles) { profile in
+            profileRow(profile)
+                .tag(profile.id)
+                .contextMenu {
+                    Button("Remove Registration…", role: .destructive) {
+                        removingProfile = profile
+                    }
+                }
         }
     }
 
@@ -102,44 +130,48 @@ struct RootView: View {
                     .foregroundStyle(.tertiary)
                     .help("Drag to reorder")
                     .accessibilityHidden(true)
-                Button { activate(profile) } label: {
-                    HStack {
-                        ProfileGlyph(profile: profile)
-                            .font(.title2)
-                        VStack(alignment: .leading) {
-                            Text(profile.name).font(.headline).lineLimit(1)
-                            Text(status(for: profile)).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
+                HStack {
+                    ProfileGlyph(profile: profile)
+                        .font(.title2)
+                    VStack(alignment: .leading) {
+                        Text(profile.name).font(.headline).lineLimit(1)
+                        Text(status(for: profile)).font(.caption).foregroundStyle(.secondary)
                     }
-                    .contentShape(Rectangle())
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(profile.name)
-                .accessibilityValue(status(for: profile))
-                .accessibilityHint("Open or switch to this profile")
-                .disabled(opening)
+                .contentShape(Rectangle())
+                .simultaneousGesture(TapGesture(count: 2).onEnded {
+                    if !opening { activate(profile) }
+                })
+                .accessibilityHint("Double-click to open this profile")
 
-                ControlGroup {
-                    Button("Edit") { editingProfile = profile }
-                        .accessibilityLabel("Edit \(profile.name)")
-                    Button("Quit") { quittingProfile = profile }
-                        .accessibilityLabel("Quit \(profile.name)")
+                HStack(spacing: 6) {
+                    rowAction("Edit \(profile.name)", symbol: "pencil") { editingProfile = profile }
+                    rowAction("Quit \(profile.name)", symbol: "power") { quittingProfile = profile }
                         .disabled(!running)
-                    Button { activate(profile) } label: {
-                        Text(running ? "Switch" : "Open").frame(minWidth: 44)
-                    }
-                    .accessibilityLabel(running ? "Switch to \(profile.name)" : "Open \(profile.name)")
-                    .disabled(opening)
+                    rowAction(running ? "Switch to \(profile.name)" : "Open \(profile.name)",
+                              symbol: "arrow.up.right") { activate(profile) }
+                        .disabled(opening)
                 }
-                .fixedSize()
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
             }
             ManagerUsageView(profile: profile, snapshot: snapshot)
         }
         .padding(.vertical, 6)
     }
 
+    private func rowAction(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .frame(width: 17, height: 15)
+        }
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
     private func activate(_ profile: Profile) {
+        selectedProfileID = profile.id
         model.selectedProfileID = profile.id
         model.open(profile)
     }
@@ -148,9 +180,13 @@ struct RootView: View {
         let ids = profiles.map(\.id)
         guard source.count == 1, let index = source.first, ids.indices.contains(index),
               (0...ids.count).contains(destination), destination != index, destination != index + 1 else { return }
+        reorder(ids[index], before: destination < ids.count ? ids[destination] : nil)
+    }
+
+    private func reorder(_ id: UUID, before next: UUID?) {
+        guard id != next else { return }
         model.order = .manual
-        model.reorderManually(moving: ids[index], before: destination < ids.count ? ids[destination] : nil,
-                              visibleIDs: ids)
+        model.reorderManually(moving: id, before: next, visibleIDs: profiles.map(\.id))
     }
 
     private func status(for profile: Profile) -> String {

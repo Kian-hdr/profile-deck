@@ -35,6 +35,8 @@ struct Profile: Identifiable, Codable, Hashable, Sendable {
     // enabled by the 0.2.6 migration because their owner requested it.
     var localThreadLinksEnabled: Bool?
     var localThreadBridgePath: String?
+    var automaticSharing: Bool?
+    var automaticallySharesResources: Bool { automaticSharing ?? true }
     var hasLinkedAPIBilling: Bool { (verifiedAuthMode ?? authMode) == .apiKey && billingSourceID != nil }
     var showsMenuUsage: Bool { showMenuUsage ?? true }
     func menuWindows(from snapshot: UsageSnapshot?) -> [UsageWindow] {

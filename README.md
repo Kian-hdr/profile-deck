@@ -53,7 +53,7 @@ no Python or Node runtime is shipped.
 
 ## Profile manager
 
-Open Profile Deck from Applications, Spotlight, the menu-bar switcher, or the floating tabs. Click a profile to open or switch to it. You can also select it with the keyboard and press Return. **Add Profile** creates an isolated profile or registers existing folders in place. Choose how to sign in from the native ChatGPT/Codex client. Use **Edit** to change a nickname or color and **Quit** to close a running profile. Profile colors are visible in the manager, menu bar, and floating tabs. Drag a profile row to reorder it. Right-click a profile to remove its registration. Profiles and Settings share one window. Command–Comma selects the Settings tab.
+Open Profile Deck from Applications, Spotlight, the menu-bar switcher, or the floating tabs. Click to select a profile, then double-click or press Return to open it. The arrow button also opens or switches to the profile. **Add Profile** creates isolated folders and automatically connects eligible shared resources. Choose existing folders or turn off automatic connections when needed. Choose how to sign in from the native ChatGPT/Codex client. Use **Edit** to change a nickname or color and **Quit** to close a running profile. Profile colors are visible in the manager, menu bar, and floating tabs. Drag a profile row to reorder it. Right-click a profile to remove its registration. Profiles and Settings share one window. Command–Comma selects the Settings tab.
 
 Profile Deck stays available from the menu bar when the manager window closes. Its Dock icon is visible while the manager is open or while the floating tabs are parked in the Dock.
 
@@ -81,7 +81,7 @@ A single tab click selects immediately. Keyboard focus no longer draws a second 
 
 Profile Deck opens the installed official client directly by default, avoiding per-account application copies. Settings → General → Storage offers **Show profile names in the Dock** when distinct Dock labels are useful. This opt-in creates unchanged, OpenAI-signed APFS clones under Profile Deck's Application Support folder. Copies are verified against the installed client; obsolete versions are pruned after a validated cache hit or a new copy. Existing running instances retain their current Dock labels until normally closed and reopened. Turning the option off avoids future copies; existing copies remain until separately cleaned while closed. Account authentication and histories stay isolated in either mode.
 
-Manual order is stored once and is shared by the manager, menu and floating strip. Drag rows in the manager or use Move up/Move down while Manual order is selected. Other sorts are temporary views and cannot silently rewrite the saved order; filtered drags reorder only the visible slots.
+Manual order is stored once and is shared by the manager, menu and floating strip. Drag rows in the manager to set their order. Other sorts are temporary views and cannot silently rewrite the saved order; filtered drags reorder only the visible slots.
 
 The real two-profile full-screen visual acceptance check remains pending; see the verification record.
 
