@@ -96,10 +96,29 @@ struct HealthLabel: View {
     var body: some View { Label(state.rawValue, systemImage: symbol).foregroundStyle(state == .error || state == .conflict ? Color.orange : Color.secondary).font(.caption) }
     private var symbol: String { switch state { case .shared: "checkmark.circle"; case .pending: "arrow.clockwise"; case .signIn: "key"; case .conflict, .error: "exclamationmark.triangle"; case .unavailable: "minus.circle"; case .unchecked: "questionmark.circle" } }
 }
+enum ProfileAccent: String, CaseIterable {
+    case blue, green, orange, purple, pink, gray
+
+    var color: Color {
+        switch self {
+        case .blue: .blue
+        case .green: .green
+        case .orange: .orange
+        case .purple: .purple
+        case .pink: .pink
+        case .gray: .gray
+        }
+    }
+}
+
 struct ProfileGlyph: View {
     var profile: Profile
-    var body: some View { Image(systemName: "person.crop.rectangle").foregroundStyle(tint).accessibilityHidden(true) }
-    private var tint: Color { switch profile.color { case "green": .green; case "orange": .orange; case "purple": .purple; case "pink": .pink; case "gray": .secondary; default: .blue } }
+
+    var body: some View {
+        Image(systemName: "person.crop.rectangle.fill")
+            .foregroundStyle((ProfileAccent(rawValue: profile.color) ?? .blue).color)
+            .accessibilityHidden(true)
+    }
 }
 struct PathPicker: View {
     var title: String

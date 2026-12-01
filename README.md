@@ -53,7 +53,7 @@ no Python or Node runtime is shipped.
 
 ## Profile manager
 
-Open Profile Deck from Applications, Spotlight, the menu-bar switcher, or the floating tabs. Click a profile to open or switch to it. You can also select it with the keyboard and press Return. **Add Profile** creates an isolated profile or registers existing folders in place. Choose how to sign in from the native ChatGPT/Codex client. Right-click a profile to edit, reorder, or remove it. Settings opens with Command–Comma.
+Open Profile Deck from Applications, Spotlight, the menu-bar switcher, or the floating tabs. Click a profile to open or switch to it. You can also select it with the keyboard and press Return. **Add Profile** creates an isolated profile or registers existing folders in place. Choose how to sign in from the native ChatGPT/Codex client. Use **Edit** to change a nickname or color and **Quit** to close a running profile. Profile colors are visible in the manager, menu bar, and floating tabs. Reorder or remove a profile from its row menu. Settings opens with Command–Comma.
 
 Profile Deck stays available from the menu bar when the manager window closes. Its Dock icon is visible while the manager is open or while the floating tabs are parked in the Dock.
 

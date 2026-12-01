@@ -103,10 +103,8 @@ func showProfileDeckManager() {
     var body: some Scene {
         Window("Profile Deck", id: "manager") {
             ManagerScene(delegate: delegate)
-                .frame(minWidth: 320, idealWidth: 370, maxWidth: 430,
-                       minHeight: 175, idealHeight: 230, maxHeight: 410)
         }
-        .defaultSize(width: 370, height: 230)
+        .defaultSize(width: 470, height: 280)
         .windowResizability(.contentSize)
         .windowToolbarStyle(.unified)
         .defaultLaunchBehavior(delegate.isTestHost ? .suppressed : .presented)
@@ -137,6 +135,7 @@ private struct ManagerScene: View {
 
     var body: some View {
         RootView(model: delegate.model)
+            .frame(width: 470, height: min(420, max(220, 95 + CGFloat(delegate.model.deck.profiles.count) * 56)))
             .background(ManagerWindowMarker())
             .onAppear { delegate.registerManagerAction(openWindow) }
     }

@@ -5,6 +5,7 @@ struct ProfileEditor: View {
     var existing: Profile?
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var accent: ProfileAccent = .blue
     @State private var home = ""
     @State private var data = ""
     @State private var adopting = false
@@ -14,12 +15,39 @@ struct ProfileEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(existing == nil ? "Add Profile" : "Rename Profile")
+            Text(existing == nil ? "Add Profile" : "Edit Profile")
                 .font(.headline)
-            TextField("Profile name", text: $name)
+            TextField("Nickname", text: $name)
                 .textFieldStyle(.roundedBorder)
                 .focused($nameFocused)
-                .accessibilityLabel("Profile name")
+                .accessibilityLabel("Nickname")
+            LabeledContent("Profile color") {
+                HStack(spacing: 8) {
+                    ForEach(ProfileAccent.allCases, id: \.self) { option in
+                        Button { accent = option } label: {
+                            ZStack {
+                                Circle().fill(option.color).frame(width: 20, height: 20)
+                                if accent == option {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(.black)
+                                }
+                            }
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                            .overlay {
+                                if accent == option {
+                                    Circle().strokeBorder(.primary.opacity(0.65), lineWidth: 1)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .help(option.rawValue.capitalized)
+                        .accessibilityLabel(option.rawValue.capitalized)
+                        .accessibilityAddTraits(accent == option ? .isSelected : [])
+                    }
+                }
+            }
             if existing == nil {
                 Toggle("Use existing profile folders", isOn: $adopting)
                 if adopting {
@@ -47,6 +75,12 @@ struct ProfileEditor: View {
         .interactiveDismissDisabled(busy)
         .onAppear {
             name = existing?.name ?? ""
+            if let existing {
+                accent = ProfileAccent(rawValue: existing.color) ?? .blue
+            } else {
+                let used = Set(model.deck.profiles.map(\.color))
+                accent = ProfileAccent.allCases.first { !used.contains($0.rawValue) } ?? .blue
+            }
             nameFocused = true
         }
     }
@@ -73,11 +107,12 @@ struct ProfileEditor: View {
                         throw DeckError.message("This profile was removed while its editor was open.")
                     }
                     profile.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    profile.color = accent.rawValue
                     model.update(profile)
                     dismiss()
                 } else {
                     let profile = try await model.addProfile(name: name, authMode: .subscription,
-                        homePath: adopting ? home : "", dataPath: adopting ? data : "", adoptExisting: adopting)
+                        homePath: adopting ? home : "", dataPath: adopting ? data : "", adoptExisting: adopting, color: accent.rawValue)
                     dismiss()
                     if profile.createdByDeck { model.open(profile) }
                 }

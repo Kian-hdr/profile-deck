@@ -61,9 +61,29 @@ struct RootView: View {
         } else if !profiles.isEmpty {
             List(selection: $model.selectedProfileID) {
                 ForEach(profiles) { profile in
-                    profileRow(profile)
-                        .tag(profile.id)
-                        .contextMenu { profileActions(profile) }
+                    HStack(spacing: 12) {
+                        profileRow(profile)
+                        Button("Edit") { editingProfile = profile }
+                            .buttonStyle(.borderless)
+                            .help("Change nickname or color")
+                            .accessibilityLabel("Edit \(profile.name)")
+                        if model.runtime[profile.id]?.state == .open {
+                            Button("Quit…") { quittingProfile = profile }
+                                .buttonStyle(.borderless)
+                                .help("Quit this profile")
+                                .accessibilityLabel("Quit \(profile.name)")
+                        }
+                        Menu { profileActions(profile) } label: {
+                            Label("Actions for \(profile.name)", systemImage: "ellipsis.circle")
+                                .labelStyle(.iconOnly)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("Reorder or remove \(profile.name)")
+                    }
+                    .tag(profile.id)
+                    .contextMenu { profileActions(profile) }
                 }
             }
             .listStyle(.inset)
@@ -90,11 +110,15 @@ struct RootView: View {
         } label: {
             HStack(spacing: 10) {
                 ProfileGlyph(profile: profile)
-                    .font(.system(size: 17))
-                    .frame(width: 24)
-                Text(profile.name)
-                    .font(.body.weight(.medium))
-                    .lineLimit(1)
+                    .font(.system(size: 18))
+                    .frame(width: 32, height: 32)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(profile.name).font(.body.weight(.semibold)).lineLimit(1)
+                    if let usage = usageLabel(for: profile) {
+                        Text(usage).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
                 Spacer(minLength: 10)
                 if model.opening.contains(profile.id) {
                     ProgressView().controlSize(.small).accessibilityLabel("Opening")
@@ -102,7 +126,8 @@ struct RootView: View {
                     Text(status(for: profile)).font(.callout).foregroundStyle(.secondary)
                 }
             }
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -118,17 +143,22 @@ struct RootView: View {
     }
 
     @ViewBuilder private func profileActions(_ profile: Profile) -> some View {
-        Button("Rename Profile…") { editingProfile = profile }
-        if model.runtime[profile.id]?.state == .open {
-            Button("Quit Profile…") { quittingProfile = profile }
-        }
-        Divider()
         Button("Move Up") { model.order = .manual; model.move(profile, offset: -1) }
             .disabled(profiles.first?.id == profile.id)
         Button("Move Down") { model.order = .manual; model.move(profile, offset: 1) }
             .disabled(profiles.last?.id == profile.id)
         Divider()
         Button("Remove Registration…", role: .destructive) { removingProfile = profile }
+    }
+
+    private func usageLabel(for profile: Profile) -> String? {
+        guard let snapshot = model.deck.usage.first(where: { $0.profileID == profile.id }),
+              let window = snapshot.windows.filter({ $0.usedPercent.isFinite && (0...100).contains($0.usedPercent) })
+                .max(by: { $0.usedPercent < $1.usedPercent }) else { return nil }
+        let percentage = (window.usedPercent / 100).formatted(.percent.precision(.fractionLength(0)))
+        let label = "\(window.label) · \(percentage) used"
+        if snapshot.error == nil && snapshot.isFresh() { return label }
+        return "\(label) · \(snapshot.observedAt.formatted(date: .abbreviated, time: .shortened))"
     }
 
     private func status(for profile: Profile) -> String {
