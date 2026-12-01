@@ -307,6 +307,7 @@ private struct MenuProfileRow: View {
         if let spend {
             if let percent = spend.budgetUsedPercent {
                 values.append("\(spend.budgetLabel): \(Int(percent.rounded())) percent used")
+                if let dollars = spend.budgetDollarSummary { values.append(dollars) }
             } else { values.append(spend.budgetUnavailableReason) }
         }
         values += meters.map { "\(meterTitle($0)): \(Int($0.usedPercent.rounded())) percent used" }

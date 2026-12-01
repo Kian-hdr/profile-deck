@@ -148,6 +148,8 @@ struct APISpendSnapshot: Codable, Sendable {
     var currency = "USD"
     var budgetAmountUSD: Double? = nil
     var budgetUsedUSD: Double? = nil
+    var creditRemainingUSD: Double? = nil
+    var creditRemainingIsEstimated: Bool? = nil
     var budgetKind: String? = nil
     var budgetAsOf: Date? = nil
     var budgetUnavailableDetail: String? = nil
@@ -157,6 +159,18 @@ struct APISpendSnapshot: Codable, Sendable {
             return "Credit used · as of \(asOf.formatted(date: .abbreviated, time: .shortened))"
         }
         return budgetKind == "creditBalance" ? "Starting credit" : "Monthly budget"
+    }
+    var budgetDollarSummary: String? {
+        guard let used = budgetUsedUSD, used.isFinite, used >= 0 else { return nil }
+        let style = FloatingPointFormatStyle<Double>.Currency(code: currency)
+        if budgetKind == "creditBalance" {
+            guard let remaining = creditRemainingUSD, remaining.isFinite, remaining >= 0 else { return nil }
+            let left = remaining.formatted(style)
+            return "\(used.formatted(style)) used · \(creditRemainingIsEstimated == true ? "Est. " : "")\(left) credits left"
+        }
+        guard budgetKind == "monthly", let amount = budgetAmountUSD, amount.isFinite, amount > 0 else { return nil }
+        let remaining = max(0, amount - used).formatted(style)
+        return "\(used.formatted(style)) spent · \(remaining) left in budget"
     }
     var budgetUsedPercent: Double? {
         guard let amount = budgetAmountUSD, let used = budgetUsedUSD,

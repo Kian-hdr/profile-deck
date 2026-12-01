@@ -179,6 +179,8 @@ final class PromptBalanceUsageTests: XCTestCase {
         XCTAssertEqual(legacy.monthUSD, 15.75)
         let reading = try await PromptBalanceUsage(databaseURL: current).read(sourceID: "billing-1", now: now)
         XCTAssertEqual(reading.budgetUsedPercent, 25)
+        XCTAssertTrue(reading.budgetDollarSummary?.contains("left in budget") == true)
+        XCTAssertNil(reading.creditRemainingUSD)
         let nextMonth = try await PromptBalanceUsage(databaseURL: current).read(sourceID: "billing-1", now: now.addingTimeInterval(32 * 86400))
         XCTAssertNil(nextMonth.budgetUsedPercent)
         let encoded = try JSONEncoder().encode(legacy)
@@ -191,11 +193,33 @@ final class PromptBalanceUsageTests: XCTestCase {
         let service = PromptBalanceUsage(databaseURL: url)
         let reading = try await service.read(sourceID: "billing-1", now: now)
         XCTAssertEqual(reading.budgetUsedPercent, 60)
+        XCTAssertEqual(reading.budgetUsedUSD, 60)
+        XCTAssertEqual(reading.creditRemainingUSD, 40)
+        XCTAssertEqual(reading.creditRemainingIsEstimated, false)
+        XCTAssertTrue(reading.budgetDollarSummary?.contains("credits left") == true)
         XCTAssertTrue(reading.budgetLabel.contains("as of"))
         XCTAssertEqual(reading.budgetAsOf, Date(timeIntervalSince1970: 1_782_950_400))
         let expired = try await service.read(sourceID: "billing-1", now: now.addingTimeInterval(86400))
         XCTAssertNil(expired.budgetUsedPercent)
+        XCTAssertNil(expired.budgetDollarSummary)
         XCTAssertTrue(expired.budgetUnavailableReason.contains("expired"))
+    }
+
+    func testCostEstimateAndCheckedBalanceWithoutPeriodTotals() async throws {
+        let estimated = try budgetFixture(kind: "creditBalance")
+        let checked = try budgetFixture(kind: "creditBalance", extra: """
+            UPDATE api_spend_summaries SET periodUSD=NULL, periodStart=NULL;
+            UPDATE api_account_settings SET checkedBalanceUSD=120, balanceCheckedAt='2026-07-02 00:00:00.000';
+            """)
+        defer { try? FileManager.default.removeItem(at: estimated); try? FileManager.default.removeItem(at: checked) }
+        let estimate = try await PromptBalanceUsage(databaseURL: estimated).read(sourceID: "billing-1", now: now)
+        XCTAssertEqual(estimate.creditRemainingUSD, 75)
+        XCTAssertEqual(estimate.creditRemainingIsEstimated, true)
+        XCTAssertTrue(estimate.budgetDollarSummary?.contains("Est.") == true)
+        let checkpoint = try await PromptBalanceUsage(databaseURL: checked).read(sourceID: "billing-1", now: now)
+        XCTAssertEqual(checkpoint.creditRemainingUSD, 120)
+        XCTAssertEqual(checkpoint.creditRemainingIsEstimated, false)
+        XCTAssertEqual(checkpoint.budgetUsedUSD, 0)
     }
 
     func testInvalidBudgetKeepsCostsAndOverBudgetClampsBar() async throws {

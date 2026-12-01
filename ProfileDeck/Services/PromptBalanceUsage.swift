@@ -64,6 +64,7 @@ actor PromptBalanceUsage {
             }
             let reportedToday = sqlite3_column_int(statement, 7) == 1
             var budgetAmount: Double?, budgetUsed: Double?, budgetDate: Date?
+            var creditRemaining: Double?, creditEstimated: Bool?
             var kind: String?
             var budgetReason: String?
             do {
@@ -77,39 +78,47 @@ actor PromptBalanceUsage {
                     } else {
                         let amount = try Self.number(statement, 11)
                         guard amount > 0 else { throw Self.failure("Invalid budget amount.") }
-                        let periodUsed = try Self.number(statement, 16)
-                        let periodStart = try Self.date(statement, 17, now: now)
                         var utc = Calendar(identifier: .gregorian)
                         utc.timeZone = TimeZone(secondsFromGMT: 0)!
                         if kind == "monthly" {
+                            let periodUsed = try Self.number(statement, 16)
+                            let periodStart = try Self.date(statement, 17, now: now)
                             guard periodStart == utc.dateInterval(of: .month, for: now)?.start else {
                                 throw Self.failure("Refresh Prompt Balance for this month's budget.")
                             }
                             budgetAmount = amount; budgetUsed = max(0, periodUsed); budgetDate = fetched
                         } else {
                             let start = try Self.date(statement, 12, now: now)
-                            guard periodStart == start else { throw Self.failure("Refresh Prompt Balance for the current credit period.") }
                             if sqlite3_column_type(statement, 13) != SQLITE_NULL {
                                 let expiry = try Self.date(statement, 13, now: .distantFuture)
                                 guard expiry > now else { throw Self.failure("Credit has expired. Update the balance in Prompt Balance.") }
                             }
-                            var remaining: Double? = reportedToday && utc.isDate(fetched, inSameDayAs: now) ? max(0, amount - max(0, periodUsed)) : nil
-                            budgetDate = fetched
+                            var remaining: Double?
+                            if reportedToday, utc.isDate(fetched, inSameDayAs: now),
+                               (try? Self.date(statement, 17, now: now)) == start,
+                               let periodUsed = try? Self.number(statement, 16) {
+                                remaining = max(0, amount - max(0, periodUsed))
+                                creditEstimated = true
+                                budgetDate = fetched
+                            }
                             if sqlite3_column_type(statement, 14) != SQLITE_NULL {
                                 let checked = try Self.number(statement, 14)
                                 let checkedAt = try Self.date(statement, 15, now: now)
                                 guard checked >= 0, checkedAt >= start else { throw Self.failure("Invalid checked credit balance.") }
-                                if remaining == nil || checked < remaining! {
+                                if checkedAt >= fetched || (remaining.map { checked < $0 } ?? true) {
                                     remaining = checked; budgetDate = checkedAt
+                                    creditEstimated = false
                                 }
                             }
                             guard let remaining else { throw Self.failure("Credit usage is awaiting a current cost report.") }
+                            creditRemaining = remaining
                             budgetAmount = amount; budgetUsed = max(0, amount - remaining)
                         }
                     }
                 }
             } catch {
                 budgetAmount = nil; budgetUsed = nil; budgetDate = nil
+                creditRemaining = nil; creditEstimated = nil
                 budgetReason = error.localizedDescription
             }
             guard try !Self.step(statement) else { throw Self.failure("The billing source is ambiguous.") }
@@ -126,7 +135,8 @@ actor PromptBalanceUsage {
                 todayUSD: sameDay && reportedToday ? today : nil, monthUSD: sameMonth ? month : nil,
                 fetchedAt: fetched, costsThrough: through, currentDayAvailable: sameDay && reportedToday,
                 warning: warnings.isEmpty ? nil : warnings.joined(separator: " "),
-                budgetAmountUSD: budgetAmount, budgetUsedUSD: budgetUsed, budgetKind: kind,
+                budgetAmountUSD: budgetAmount, budgetUsedUSD: budgetUsed,
+                creditRemainingUSD: creditRemaining, creditRemainingIsEstimated: creditEstimated, budgetKind: kind,
                 budgetAsOf: budgetDate, budgetUnavailableDetail: budgetReason)
         }
     }

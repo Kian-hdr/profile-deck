@@ -226,6 +226,10 @@ struct APIUsageMeter: View {
                     Spacer()
                     Text("\(Int(percent.rounded()))% used").monospacedDigit().fixedSize()
                 }.font(.caption2).foregroundStyle(.secondary)
+                if let dollars = spend.budgetDollarSummary {
+                    Text(dollars).font(.caption.weight(.medium)).monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 AllowanceMeter(window: UsageWindow(id: "api-budget", usedPercent: percent), isFresh: isFresh && Date().timeIntervalSince(spend.budgetAsOf ?? spend.fetchedAt) < 900)
                     .accessibilityLabel(spend.budgetLabel + " usage")
             } else {
