@@ -200,7 +200,10 @@ final class FloatingTabsPanel: NSPanel {
         return true
     }
     private func updateActivationPolicy() {
-        NSApp.setActivationPolicy(Self.tabsMinimizedToDock ? .regular : .accessory)
+        let managerVisible = NSApp.windows.contains {
+            $0.identifier?.rawValue == "manager" && ($0.isVisible || $0.isMiniaturized)
+        }
+        NSApp.setActivationPolicy(Self.tabsMinimizedToDock || managerVisible ? .regular : .accessory)
     }
     private func showTabs() {
         if tabs == nil {

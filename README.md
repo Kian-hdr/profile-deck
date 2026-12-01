@@ -51,27 +51,23 @@ opens 50 synthetic profiles with 1,000 metadata records. Runtime dependencies
 are Apple frameworks, system SQLite, and the bundled Sparkle update framework;
 no Python or Node runtime is shipped.
 
-## First run
+## Profile manager
 
-Review the detected native client and profiles, select the canonical shared source and workspace folders, then adopt selected profiles. Adoption registers existing directories in place. It does not rewrite credentials or merge histories. Profile configuration changes have a separate review/apply action.
+Open Profile Deck from Applications, Spotlight, the menu-bar switcher, or the floating tabs. Click a profile to open or switch to it. You can also select it with the keyboard and press Return. **Add Profile** creates an isolated profile or registers existing folders in place. Choose how to sign in from the native ChatGPT/Codex client. Right-click a profile to edit, reorder, or remove it. Settings opens with Command–Comma.
 
-Open an existing profile to focus its native window. Create and open saves a new isolated profile, shows preparation progress and opens its native client for sign-in. Setup failures retain the registration and explain how to retry Open profile. Only one updated manager can own the profile database at a time. The API-key action is explicit and sends a key through the provider helper's standard input, never a command argument.
+Profile Deck stays available from the menu bar when the manager window closes. Its Dock icon is visible while the manager is open or while the floating tabs are parked in the Dock.
 
-The same shared skills, AGENTS.md and local memories can be referenced by all profiles. Per-account native/cloud settings, connector authorization and tool entitlement can differ. The health view distinguishes shared files, discovery and authenticated use.
+### Background capability setup
 
-### MCP sign-in with several accounts
+Profile Deck checks the registered shared source at startup and after profile or source changes. It links missing shared skills, installs enabled packages from their provider marketplace for each eligible profile, and reconciles approved portable MCP definitions. Existing profile-specific settings and explicit disables take precedence. Changes that require a closed native client wait until it closes normally.
 
-In **Integrations**, select an account and choose **Connect MCP…**. Profile Deck reads MCP servers from that account's Codex home, including plugin-provided servers. Before connecting, **Prepare separate MCP credentials** sets a per-home credential file with a versioned provider configuration write; the native account must be closed for this step. Codex keeps previous keyring entries, but previously connected MCPs may need a fresh sign-in. The file has owner-only permissions and contains unencrypted OAuth tokens. When ready, choose the server and **Connect in account browser**. Profile Deck starts that account's OAuth flow, opens the URL in its separate Chrome session and reports Codex's completion and tool count. Sign into the matching ChatGPT account there when linking an account-hosted plugin.
-
-**Open account browser** can also prepare the selected Chrome session before a login. For an HTTPS or loopback HTTP authorization link already opened in Chrome's other account, copy the link and choose **Open copied sign-in link**. Start a fresh sign-in if the old link has expired or was rejected.
-
-For a directly configured HTTP MCP server, its card also offers **Copy isolated login command** as a fallback. Run it in Terminal; Codex prints an authorization link without opening the default browser. Open that link in the selected account browser, then paste the resulting callback URL into Terminal as prompted. This CLI path may not resolve an MCP server supplied only by a hosted plugin. Profile Deck does not transfer credentials or silently restart a native instance; open a new Codex task after a successful login if an existing task still reports unauthenticated tools.
+Each account uses its own existing authorization. A provider may require an account sign-in to connect a server for the first time. Run `./script/capability_status.sh` to see installation, tool discovery, and authorization evidence separately. A receipt or a reported OAuth token does not prove a tool works in an active task.
 
 ## Full-screen switching
 
 Tabs follow the profile's focused/main window, preserving its full-screen state. In Settings → General → Full-screen switching, choose **Enable window access** and allow Profile Deck in macOS Accessibility settings for window targeting. With one unambiguous native window, ordinary app activation can still work without this access. With several windows, missing permission or ambiguous window identity is reported instead of claiming the requested Space arrived.
 
-Profile Deck runs as a menu-bar utility without a Dock icon while its floating tabs are open or hidden. Minimizing the strip temporarily shows a Profile Deck Dock icon; click it or choose **Restore tabs** from the menu bar to return to the same strip. Open the manager from the menu bar or the strip's green control. Floating tabs remain optional and can join other applications' full-screen Spaces. The global Mission Control Space-switching preference is never modified.
+Profile Deck stays in the menu bar after the manager window closes. Minimizing the strip temporarily shows a Profile Deck Dock icon; click it or choose **Restore tabs** from the menu bar to return to the same strip. Open the manager from the menu bar or the strip's green control. Floating tabs remain optional and can join other applications' full-screen Spaces. The global Mission Control Space-switching preference is never modified.
 
 Settings → General offers high contrast for the floating tab bar only. The manager and menu-bar popover retain their normal native appearance. Existing high-contrast choices carry over to the tab bar.
 
@@ -100,11 +96,9 @@ Each profile's menu-bar card shows a prominent earned reset-credit badge only wh
 - Control–Option–Space is the default global shortcut; change it in Settings if occupied. Command–K or the menu also opens quick switch. Global hardware-shortcut delivery still needs a physical keyboard check.
 - Closing a floating tab hides its shortcut, not its native instance.
 - Quitting Profile Deck leaves native instances running and stops companion monitoring.
-- The manager sidebar includes **Quit Profile Deck** for closing the companion without opening Activity Monitor.
+- Use **Quit Profile Deck** from the app menu to quit the companion.
 - Shared package/configuration changes defer when an affected instance is running.
-- Handoffs require review and source ownership release for overlapping edits. Copy-and-open does not submit a task.
 - For a local Codex task, give another enabled Profile Deck instance its `codex://threads/<thread-id>` link and ask it to use the `read_local_thread` tool. The tool reads user and assistant text from the registered source home, in pages for long threads. It omits reasoning, tool output, attachments and live task state. Profile Deck installs the tool when each native instance is closed; running instances retain their current tool set until a normal close and reopen, and an existing task may need to be recreated to discover it. Cloud-only tasks and private `chatgpt.com/c/...` links are not supported by this reader.
-- For a ChatGPT conversation, create a shared-conversation link in the source profile and add it to a Handoff. The copied continuation brief includes that reviewed snapshot. The Handoff field still rejects private `codex://` and `chatgpt.com/c/...` links because copying a private URL alone does not carry the local reader into the destination.
 
 ## Data and recovery
 

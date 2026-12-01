@@ -62,9 +62,13 @@ actor MCPAuthorizationService {
         rpc = ProviderRPC(profile: profile, purpose: .mcpOAuth)
     }
 
-    func storageMode() async throws -> String {
+    func configurationValues() async throws -> [String: JSONValue] {
         let response = try await rpc.call(method: "config/read", params: .object(["includeLayers": .bool(true)]))
-        return Self.userLayer(response, profile: profile)?["config"]["mcp_oauth_credentials_store"].string ?? "auto"
+        return Self.userLayer(response, profile: profile)?["config"].object ?? [:]
+    }
+
+    func storageMode() async throws -> String {
+        try await configurationValues()["mcp_oauth_credentials_store"]?.string ?? "auto"
     }
 
     static func prepareIsolatedStorage(profile: Profile) async throws {

@@ -2,116 +2,142 @@ import SwiftUI
 
 struct RootView: View {
     @Bindable var model: AppModel
-    @State private var newProfile = false
-    @SceneStorage("showProfileInspector") private var showProfileDetails = true
-    @SceneStorage("selectedSection") private var sectionName = AppSection.profiles.rawValue
-    @SceneStorage("selectedProfile") private var storedSelection = ""
-    @SceneStorage("profileSearch") private var storedSearch = ""
-    @SceneStorage("profileOrder") private var storedOrder = ProfileOrder.manual.rawValue
-    @SceneStorage("showHiddenProfiles") private var storedShowHidden = false
-    @State private var restored = false
+    @State private var addingProfile = false
+    @State private var editingProfile: Profile?
+    @State private var removingProfile: Profile?
+    @State private var quittingProfile: Profile?
+
+    private var profiles: [Profile] {
+        DeckLogic.sorted(model.deck.profiles, query: "", order: .manual,
+                         showHidden: true, tasks: [], usage: [])
+    }
+
     var body: some View {
-        // Keep the window proposal independent of each page's ideal content size.
-        // Lists and empty states otherwise feed different sizes back into the split view.
-        GeometryReader { viewport in
-            navigation
-                .frame(width: viewport.size.width, height: viewport.size.height)
-        }
-        .frame(minWidth: 800, minHeight: 560)
-        .deckHighContrastSurface(enabled: model.deck.settings.usesHighContrastDark)
-    }
-    private var navigation: some View {
-        NavigationSplitView {
-            List(selection: Binding(get: { Optional(model.section) }, set: { if let section = $0 { model.section = section; sectionName = section.rawValue } })) {
-                ForEach(AppSection.allCases, id: \.self) { section in
-                    Label(section.rawValue, systemImage: section.symbol).tag(section)
-                }
-            }.listStyle(.sidebar).navigationSplitViewColumnWidth(min: 165, ideal: 185, max: 260)
-            .scrollContentBackground(model.deck.settings.usesHighContrastDark ? .hidden : .automatic)
-            .deckHighContrastSurface(enabled: model.deck.settings.usesHighContrastDark)
-            .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Label("Profile Deck", systemImage: "person.crop.rectangle.stack").font(.headline)
-                    Text(model.isDemo ? "Preview data · no account actions" : "One world. Independent accounts.").font(.caption).foregroundStyle(.secondary)
-                    Divider()
-                    Button(role: .destructive) {
-                        // Routes through DeckAppDelegate, which flushes manager
-                        // state and refuses to quit while an editor or save is active.
-                        // Native ChatGPT/Codex instances are never terminated here.
-                        NSApp.terminate(nil)
-                    } label: {
-                        Label("Quit Profile Deck", systemImage: "power")
+        content
+            .navigationTitle("Profile Deck")
+            .toolbar {
+                ToolbarItem {
+                    Button { addingProfile = true } label: {
+                        Label("Add Profile", systemImage: "plus")
                     }
-                    .buttonStyle(.bordered)
-                    .help("Quit Profile Deck. Managed native account apps stay open.")
-                    .accessibilityLabel("Quit Profile Deck")
-                    .accessibilityHint("Managed native account apps stay open")
-                }.padding().frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } detail: {
-            GeometryReader { viewport in
-                detail
-                    .frame(width: viewport.size.width, height: viewport.size.height, alignment: .topLeading)
-            }
-            .deckHighContrastSurface(enabled: model.deck.settings.usesHighContrastDark)
-        }
-        .navigationTitle(model.section.rawValue)
-        .toolbar {
-            ToolbarItem { Button { newProfile = true } label: { Label("Add profile", systemImage: "plus") }.help("Add or adopt a profile") }
-            ToolbarItem { Button { Task { await model.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }.disabled(model.isLoading) }
-            ToolbarItem { Button { NotificationCenter.default.post(name: .deckShowSwitcher, object: nil) } label: { Label("Quick switcher", systemImage: "rectangle.on.rectangle") } }
-            ToolbarItem(placement: .primaryAction) {
-                if model.section == .profiles {
-                    Toggle(isOn: $showProfileDetails) {
-                        Label("Details", systemImage: "sidebar.right")
-                    }
-                    .toggleStyle(.button)
-                    .labelStyle(.titleAndIcon)
-                    .help(showProfileDetails ? "Hide details" : "Show details")
-                    .accessibilityLabel(showProfileDetails ? "Hide details" : "Show details")
-                    .keyboardShortcut("i", modifiers: [.command, .option])
-                    .disabled(model.selectedProfile == nil)
+                    .help("Add Profile")
+                    .keyboardShortcut("n")
+                    .disabled(!model.storageAvailable || model.isLoading)
                 }
             }
-        }
-        .overlay(alignment: .topTrailing) { if model.isLoading { ProgressView().controlSize(.small).padding(12) } }
-        .sheet(isPresented: $newProfile) { ProfileEditor(model: model).deckHighContrastDialog(enabled: model.deck.settings.usesHighContrastDark) }
-        .sheet(isPresented: Binding(get: { model.storageAvailable && !model.deck.onboardingComplete && !model.isLoading }, set: { _ in })) { OnboardingView(model: model).interactiveDismissDisabled().deckHighContrastDialog(enabled: model.deck.settings.usesHighContrastDark) }
-        .alert("Unable to finish", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
-            if model.errorOffersAccessibility {
-                Button("Open Accessibility Settings…") { model.openAccessibilitySettings() }
+            .sheet(isPresented: $addingProfile) { ProfileEditor(model: model) }
+            .sheet(item: $editingProfile) { ProfileEditor(model: model, existing: $0) }
+            .alert("Remove registration?", isPresented: confirmation($removingProfile),
+                   presenting: removingProfile) { profile in
+                Button("Remove Registration", role: .destructive) { model.remove(profile) }
+                Button("Cancel", role: .cancel) {}
+            } message: { profile in
+                Text("Remove \(profile.name) from Profile Deck. Its account files and history will stay on this Mac.")
             }
-            Button("OK") { model.errorMessage = nil }
-        } message: { Text(model.errorMessage ?? "") }
-        .task {
-            guard !restored else { return }
-            let savedID = UUID(uuidString: storedSelection)
-            model.section = AppSection(rawValue: sectionName) ?? .profiles
-            model.search = storedSearch
-            model.order = ProfileOrder(rawValue: storedOrder) ?? .manual
-            model.showHidden = storedShowHidden
-            await model.bootstrap()
-            if model.deck.lastSelectedProfileID == nil,
-               let savedID, model.deck.profiles.contains(where: { $0.id == savedID }) { model.selectedProfileID = savedID }
-            restored = true
-        }
-        .onChange(of: model.section) { if restored { sectionName = model.section.rawValue } }
-        .onChange(of: model.selectedProfileID) { if restored { storedSelection = model.selectedProfileID?.uuidString ?? "" } }
-        .onChange(of: model.search) { if restored { storedSearch = model.search } }
-        .onChange(of: model.order) { if restored { storedOrder = model.order.rawValue } }
-        .onChange(of: model.showHidden) { if restored { storedShowHidden = model.showHidden } }
+            .alert("Quit profile?", isPresented: confirmation($quittingProfile),
+                   presenting: quittingProfile) { profile in
+                Button("Quit Profile", role: .destructive) { model.requestQuit(profile) }
+                Button("Cancel", role: .cancel) {}
+            } message: { profile in
+                Text("Quit the native app for \(profile.name).")
+            }
+            .alert("Unable to finish", isPresented: Binding(
+                get: { model.errorMessage != nil },
+                set: { if !$0 { model.errorMessage = nil } }
+            )) {
+                if model.errorOffersAccessibility {
+                    Button("Open Accessibility Settings…") { model.openAccessibilitySettings() }
+                }
+                Button("OK") { model.errorMessage = nil }
+            } message: {
+                Text(model.errorMessage ?? "")
+            }
     }
-    @ViewBuilder private var detail: some View {
+
+    @ViewBuilder private var content: some View {
         if !model.storageAvailable {
-            ContentUnavailableView("Profile storage unavailable",systemImage:"externaldrive.badge.exclamationmark",description:Text(model.storageFailure ?? "Existing native accounts and shared files are intact. Reopen Profile Deck after resolving its storage error."))
-        } else { switch model.section {
-        case .profiles: ProfilesView(model: model, inspect: $showProfileDetails)
-        case .activity: ActivityView(model: model)
-        case .world: SharedWorldView(model: model)
-        case .integrations: IntegrationsView(model: model)
-        case .handoffs: HandoffsView(model: model)
-        case .diagnostics: DiagnosticsView(model: model)
-        case .settings: DeckSettingsView(model: model)
-        } }
+            ContentUnavailableView("Profile storage unavailable", systemImage: "externaldrive.badge.exclamationmark",
+                                   description: Text(model.storageFailure ?? "Reopen Profile Deck to retry."))
+        } else if !profiles.isEmpty {
+            List(selection: $model.selectedProfileID) {
+                ForEach(profiles) { profile in
+                    profileRow(profile)
+                        .tag(profile.id)
+                        .contextMenu { profileActions(profile) }
+                }
+            }
+            .listStyle(.inset)
+            .accessibilityLabel("Profiles")
+            .onKeyPress(.return) {
+                guard let profile = model.selectedProfile else { return .ignored }
+                activate(profile)
+                return .handled
+            }
+        } else if model.isLoading || !model.registryLoaded {
+            ProgressView("Loading profiles…")
+        } else {
+            ContentUnavailableView {
+                Label("No Profiles", systemImage: "person.crop.rectangle.stack")
+            } actions: {
+                Button("Add Profile") { addingProfile = true }
+            }
+        }
+    }
+
+    private func profileRow(_ profile: Profile) -> some View {
+        Button {
+            activate(profile)
+        } label: {
+            HStack(spacing: 10) {
+                ProfileGlyph(profile: profile)
+                    .font(.system(size: 17))
+                    .frame(width: 24)
+                Text(profile.name)
+                    .font(.body.weight(.medium))
+                    .lineLimit(1)
+                Spacer(minLength: 10)
+                if model.opening.contains(profile.id) {
+                    ProgressView().controlSize(.small).accessibilityLabel("Opening")
+                } else {
+                    Text(status(for: profile)).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(profile.name)
+        .accessibilityValue(status(for: profile))
+        .accessibilityHint("Open or switch to this profile")
+        .disabled(model.opening.contains(profile.id))
+    }
+
+    private func activate(_ profile: Profile) {
+        model.selectedProfileID = profile.id
+        model.open(profile)
+    }
+
+    @ViewBuilder private func profileActions(_ profile: Profile) -> some View {
+        Button("Rename Profile…") { editingProfile = profile }
+        if model.runtime[profile.id]?.state == .open {
+            Button("Quit Profile…") { quittingProfile = profile }
+        }
+        Divider()
+        Button("Move Up") { model.order = .manual; model.move(profile, offset: -1) }
+            .disabled(profiles.first?.id == profile.id)
+        Button("Move Down") { model.order = .manual; model.move(profile, offset: 1) }
+            .disabled(profiles.last?.id == profile.id)
+        Divider()
+        Button("Remove Registration…", role: .destructive) { removingProfile = profile }
+    }
+
+    private func status(for profile: Profile) -> String {
+        if model.opening.contains(profile.id) { return ProcessState.launching.rawValue }
+        return model.runtime[profile.id]?.state.rawValue ?? "Checking"
+    }
+
+    private func confirmation(_ profile: Binding<Profile?>) -> Binding<Bool> {
+        Binding(get: { profile.wrappedValue != nil },
+                set: { if !$0 { profile.wrappedValue = nil } })
     }
 }

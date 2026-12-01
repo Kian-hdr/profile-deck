@@ -118,7 +118,7 @@ actor SharingService {
             detail: conflicts ? "Resolve conflicting shared paths before applying configuration." : "Review the exact approved values below. A change to source, target, sharing policy or managed ownership invalidates this review. Externally changed MCP definitions are preserved.")
     }
 
-    func apply(profile: Profile, world: SharedWorld, allProfiles: [Profile], expectedPreviewToken: String? = nil) async throws -> ConfigurationTransaction {
+    func apply(profile: Profile, world: SharedWorld, allProfiles: [Profile], expectedPreviewToken: String? = nil, capabilitiesOnly: Bool = false) async throws -> ConfigurationTransaction {
         let snapshot = await runtime(profile)
         guard snapshot.state == .closed else { return pending(profile, "Close this profile before applying shared configuration.") }
         try Self.validatePluginRuntimeLocation(profile)
@@ -130,10 +130,10 @@ actor SharingService {
         defer { flock(worldLock, LOCK_UN); Darwin.close(worldLock) }
         let sourceClosed = await runtime(sourceProfile).state == .closed
         let inspection = await inspect(profile: profile, world: world)
-        guard !inspection.resources.contains(where: { $0.state == .conflict }) else { throw DeckError.message("Resolve independent shared paths or instruction overrides first. No files were replaced.") }
+        guard capabilitiesOnly || !inspection.resources.contains(where: { $0.state == .conflict }) else { throw DeckError.message("Resolve independent shared paths or instruction overrides first. No files were replaced.") }
         let source = sourceClosed ? try await readConfiguration(sourceProfile) : nil
         let target = try await readConfiguration(profile)
-        var plan = try prepareConfiguration(profile: profile, world: world, sourceProfile: sourceProfile, source: source, target: target)
+        var plan = try prepareConfiguration(profile: profile, world: world, sourceProfile: sourceProfile, source: source, target: target, capabilitiesOnly: capabilitiesOnly)
         if let expectedPreviewToken {
             guard let source else { throw DeckError.message("The source is now running. Refresh the configuration preview before applying changes.") }
             let currentToken = try previewToken(profile: profile, world: world, source: source, target: target, inspection: inspection, plan: plan)
@@ -149,12 +149,20 @@ actor SharingService {
         }
         let desired = plan.desired
         var links: [LinkRecovery] = []
-        for resource in inspection.resources where Self.names.contains(resource.id) && resource.state == .pending {
+        for resource in inspection.resources where !capabilitiesOnly && Self.names.contains(resource.id) && resource.state == .pending {
             try Self.validateLinkTarget(profile: profile, path: resource.targetPath)
             links.append(LinkRecovery(target: resource.targetPath, source: resource.sourcePath))
         }
         let previous = Dictionary(uniqueKeysWithValues: desired.keys.map { ($0, Self.value(in: target.values, key: $0)) })
         let changes = desired.filter { !Self.equal($0.value, previous[$0.key] ?? .null) }
+        if capabilitiesOnly, plan.previousLedger == nil, plan.nextLedger?.entries.isEmpty == true {
+            plan.nextLedger = nil
+        }
+        if capabilitiesOnly && changes.isEmpty && links.isEmpty && plan.previousLedger == plan.nextLedger {
+            let state: TransactionState = !sourceClosed ? .pending : .applied
+            return ConfigurationTransaction(profileID: profile.id, title: "Shared capabilities",
+                detail: sourceClosed ? "No managed changes needed." : "Waiting for the source client to close.", state: state)
+        }
         var record = RecoveryRecord(profile: profile, kind: "configuration", worldSourcePath: world.sourceHome, previousValues: previous, appliedValues: desired, previousLedger: plan.previousLedger, appliedLedger: plan.nextLedger)
         var transaction = try saveRecovery(record, title: "Apply shared configuration")
         do {
@@ -192,6 +200,23 @@ actor SharingService {
             transaction.detail = "Application stopped: \(error.localizedDescription) Recovery is available for any applied changes."
             return transaction
         }
+    }
+
+    func reconcileSkillLink(profile: Profile, world: SharedWorld) async throws -> HealthState {
+        guard await runtime(profile).state == .closed else { return .pending }
+        let lock = try ProfileOperationLock(home: profile.canonicalHome)
+        defer { withExtendedLifetime(lock) {} }
+        guard let skill = await inspect(profile: profile, world: world).resources.first(where: { $0.id == "skills" }) else {
+            return .unavailable
+        }
+        guard skill.state == .pending else { return skill.state }
+        try Self.validateLinkTarget(profile: profile, path: skill.targetPath)
+        guard await runtime(profile).state == .closed else { return .pending }
+        let target = URL(fileURLWithPath: skill.targetPath)
+        guard !Self.pathExists(target) else { return .conflict }
+        try files.createSymbolicLink(atPath: skill.targetPath, withDestinationPath: skill.sourcePath)
+        let source = URL(fileURLWithPath: skill.sourcePath)
+        return target.resolvingSymlinksInPath().path == source.resolvingSymlinksInPath().path ? .shared : .error
     }
 
     func readInstructions(world: SharedWorld) async throws -> (String, String) {
@@ -343,11 +368,11 @@ actor SharingService {
         _ = try await rpc(profile, "config/batchWrite", .object(["expectedVersion": .string(expected), "filePath": .string(URL(fileURLWithPath: profile.canonicalHome).appendingPathComponent("config.toml").path), "reloadUserConfig": .bool(false), "edits": .array(edits.sorted { $0.key < $1.key }.map { .object(["keyPath": .string($0.key), "value": $0.value, "mergeStrategy": .string("replace")]) })]))
     }
     private func pending(_ profile: Profile, _ detail: String) -> ConfigurationTransaction { ConfigurationTransaction(profileID: profile.id, title: "Shared configuration pending", detail: detail, state: .pending) }
-    private struct ManagedMCPEntry: Codable, Sendable {
+    private struct ManagedMCPEntry: Codable, Sendable, Equatable {
         var originalValue: JSONValue
         var lastAppliedHash: String
     }
-    private struct ManagedMCPLedger: Codable, Sendable {
+    private struct ManagedMCPLedger: Codable, Sendable, Equatable {
         var version = 1
         var canonicalHome: String
         var sourceHome: String
@@ -361,13 +386,13 @@ actor SharingService {
         var nextLedger: ManagedMCPLedger?
     }
 
-    private func prepareConfiguration(profile: Profile, world: SharedWorld, sourceProfile: Profile, source: ConfigurationSnapshot?, target: ConfigurationSnapshot) throws -> PreparedConfiguration {
+    private func prepareConfiguration(profile: Profile, world: SharedWorld, sourceProfile: Profile, source: ConfigurationSnapshot?, target: ConfigurationSnapshot, capabilitiesOnly: Bool = false) throws -> PreparedConfiguration {
         var plan = PreparedConfiguration()
         plan.previousLedger = try readLedger(profile: profile)
         if let ledger = plan.previousLedger, ledger.sourceHome != sourceProfile.canonicalHome { throw DeckError.message("Managed MCP ownership belongs to a different canonical source. Resolve ownership before applying changes.") }
         let canonicalTarget = profile.canonicalHome == sourceProfile.canonicalHome
         plan.nextLedger = canonicalTarget ? nil : plan.previousLedger ?? ManagedMCPLedger(canonicalHome: profile.canonicalHome, sourceHome: sourceProfile.canonicalHome)
-        if let source {
+        if let source, !capabilitiesOnly {
             for key in world.managedPreferenceKeys {
                 guard Self.preferenceAllowlist.contains(key) else { throw DeckError.message("The requested preference is outside the approved sharing allowlist: \(key)") }
                 plan.desired[key] = source.values[key] ?? .null
@@ -391,6 +416,15 @@ actor SharingService {
                 let current = Self.value(in: target.values, key: key)
                 let owned = plan.previousLedger?.entries[name]
                 let sourceValue = source?.values["mcp_servers"]?.object?[name] ?? .null
+                if capabilitiesOnly {
+                    guard desiredNames.contains(name), sourceValue != .null,
+                          sourceValue.object?["enabled"]?.bool != false,
+                          current.object?["enabled"]?.bool != false,
+                          (try? Self.validateMCP(sourceValue)) != nil else { continue }
+                    // The unattended path leaves preexisting definitions and explicit
+                    // removals alone. Only an unchanged managed definition may advance.
+                    if owned == nil && current != .null { continue }
+                }
                 let unsharing = !desiredNames.contains(name) || (source != nil && sourceValue == .null)
                 if unsharing {
                     if let owned {
@@ -418,7 +452,7 @@ actor SharingService {
                 if owned == nil, current != .null, !Self.equal(current, sourceValue) { plan.requiresReview.insert(key) }
             }
         }
-        if profile.id != world.memoryOwnerID && !canonicalTarget {
+        if !capabilitiesOnly && profile.id != world.memoryOwnerID && !canonicalTarget {
             plan.desired["memories.generate_memories"] = .bool(false)
             plan.desired["memories.use_memories"] = .bool(true)
         }
@@ -502,7 +536,7 @@ actor SharingService {
         transaction.recoveryPath = path.path
         return transaction
     }
-    private static func validatePluginRuntimeLocation(_ profile: Profile) throws {
+    static func validatePluginRuntimeLocation(_ profile: Profile) throws {
         let home = profile.canonicalHome
         for suffix in ["plugins", "plugins/cache"] {
             let resolved = URL(fileURLWithPath: profile.homePath).appendingPathComponent(suffix).resolvingSymlinksInPath().standardizedFileURL.path

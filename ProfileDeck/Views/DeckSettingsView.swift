@@ -4,23 +4,9 @@ import ApplicationServices
 struct DeckSettingsView: View {
     var model: AppModel
     @State private var windowAccess = AXIsProcessTrusted()
-    @SceneStorage("settingsTab") private var selectedTab = "General"
     var body: some View {
-        VStack(spacing: 0) {
-            Picker("Settings category", selection: $selectedTab) {
-                Text("General").tag("General")
-                Text("Notifications").tag("Notifications")
-                Text("Privacy").tag("Privacy")
-            }.pickerStyle(.segmented).labelsHidden()
-                .frame(maxWidth: 420).padding(20)
-            Group {
-                switch selectedTab {
-                case "Notifications": notifications
-                case "Privacy": privacy
-                default: general
-                }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        general
+            .frame(width: 480, height: 500)
             .onAppear { model.refreshLoginItemStatus() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 windowAccess = AXIsProcessTrusted()
@@ -82,7 +68,6 @@ struct DeckSettingsView: View {
                 Text("Each native instance loads this choice when it opens. For a running instance, close it normally; Profile Deck applies the saved choice before reopening.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            SoftwareUpdateSettings()
             Section("Full-screen switching") {
                 Text(windowAccess ? "Window access enabled" : "Accessibility access is not enabled")
                 Text("Select a profile to follow its window into its full-screen Space. Accessibility access lets Profile Deck bring that window forward without leaving full-screen mode.").font(.caption).foregroundStyle(.secondary)
@@ -104,7 +89,6 @@ struct DeckSettingsView: View {
                 if let error = model.shortcutError { Text(error).foregroundStyle(.orange).font(.caption) }
                 Button("Restore Control–Option–Space") { var settings = model.deck.settings; settings.shortcutKeyCode = 49; settings.shortcutModifiers = 6144; model.updateSettings(settings) }
             }
-            Section("Refresh") { Picker("Fallback interval", selection: binding(\.refreshSeconds)) { Text("1 minute").tag(60); Text("2 minutes").tag(120); Text("5 minutes").tag(300) }; Text("Closed profiles use a short-lived account reader for quota checks. Their native windows stay closed.").font(.caption).foregroundStyle(.secondary) }
         }.formStyle(.grouped)
             .scrollContentBackground(model.deck.settings.usesHighContrastDark ? .hidden : .automatic)
             .deckHighContrastSurface(enabled:model.deck.settings.usesHighContrastDark)
@@ -130,46 +114,5 @@ struct DeckSettingsView: View {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
         }
-    }
-    private var notifications: some View {
-        Form {
-            Section {
-                if !model.deck.settings.notificationsEnabled { Button("Enable notifications…") { Task { await model.enableNotifications() } } }
-                else { Toggle("Enable notifications", isOn: binding(\.notificationsEnabled)) }
-                Text("System permission is requested only when enabled. Profile Deck must remain running to deliver observed updates.").font(.caption).foregroundStyle(.secondary)
-            }
-            Section("Categories") {
-                Toggle("Task completed", isOn: binding(\.completionAlerts))
-                Toggle("Needs input or approval", isOn: binding(\.inputAlerts))
-                Toggle("Task failed", isOn: binding(\.failureAlerts))
-                Toggle("Usage thresholds", isOn: binding(\.usageAlerts))
-                Toggle("Play sound", isOn: binding(\.sound))
-            }.disabled(!model.deck.settings.notificationsEnabled)
-            Section("Usage alerts") {
-                Stepper("Warning: \(model.deck.settings.warningThreshold)% used", value: binding(\.warningThreshold), in: 1...94)
-                Stepper("Critical: \(model.deck.settings.criticalThreshold)% used", value: binding(\.criticalThreshold), in: 95...99)
-                Text("A confirmed exhausted window also triggers an alert. Accounts sharing the same provider bucket are deduplicated.").font(.caption).foregroundStyle(.secondary)
-            }
-        }.formStyle(.grouped)
-            .scrollContentBackground(model.deck.settings.usesHighContrastDark ? .hidden : .automatic)
-            .deckHighContrastSurface(enabled:model.deck.settings.usesHighContrastDark)
-    }
-    private var privacy: some View {
-        Form {
-            Section("Account isolation") {
-                Text("Each native profile retains its own login, sessions and history. Profile Deck does not merge cloud memories or transfer connector tokens.")
-                Text("Only approved local knowledge, instruction sources and tool selections are shared.")
-            }
-            Section("Diagnostics") {
-                Text("Local event logs retain up to seven days or 20 MB. Routine logs do not contain conversation bodies.")
-                Button("Open diagnostics") { model.section = .diagnostics; NotificationCenter.default.post(name: .deckShowManager, object: nil) }
-            }
-            Section("Recovery and removal") {
-                Text("Removing a profile from Profile Deck preserves its native data. Quitting this manager leaves native instances running.")
-                Button("Open shared sources and recovery") { model.section = .world; NotificationCenter.default.post(name: .deckShowManager, object: nil) }
-            }
-        }.formStyle(.grouped)
-            .scrollContentBackground(model.deck.settings.usesHighContrastDark ? .hidden : .automatic)
-            .deckHighContrastSurface(enabled:model.deck.settings.usesHighContrastDark)
     }
 }

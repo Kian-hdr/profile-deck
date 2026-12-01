@@ -17,8 +17,8 @@ settings:
     ENABLE_HARDENED_RUNTIME: YES
     ENABLE_APP_SANDBOX: NO
     GENERATE_INFOPLIST_FILE: YES
-    CURRENT_PROJECT_VERSION: 42
-    MARKETING_VERSION: 0.2.6
+    CURRENT_PROJECT_VERSION: 44
+    MARKETING_VERSION: 0.3.0
     PROFILE_DECK_UPDATE_FEED_URL: ''
     PROFILE_DECK_UPDATE_PUBLIC_ED_KEY: ''
     SWIFT_STRICT_CONCURRENCY: complete
@@ -26,7 +26,7 @@ targets:
   ProfileDeckThreadBridge:
     type: tool
     platform: macOS
-    sources: [ThreadBridge, ProfileDeck/Services/ProviderCLI.swift]
+    sources: [ThreadBridge, Shared]
     dependencies:
       - sdk: libsqlite3.tbd
     settings:
@@ -39,6 +39,7 @@ targets:
     sources:
       - path: ProfileDeck
         excludes: [Support/UpdateInfo.plist]
+      - path: Shared
       - path: THIRD_PARTY_LICENSES
         type: folder
         buildPhase: resources
@@ -62,15 +63,6 @@ targets:
       - package: Sparkle
       - sdk: libsqlite3.tbd
       - sdk: Carbon.framework
-    postBuildScripts:
-      - name: Embed local thread bridge
-        script: |
-          set -eu
-          bridge="${BUILT_PRODUCTS_DIR}/ProfileDeckThreadBridge"
-          destination="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/ProfileDeckThreadBridge"
-          if [ ! -x "$bridge" ]; then exit 1; fi
-          cp "$bridge" "$destination"
-          chmod 755 "$destination"
   ProfileDeckTests:
     type: bundle.unit-test
     platform: macOS

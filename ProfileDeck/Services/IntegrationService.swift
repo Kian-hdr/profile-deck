@@ -124,6 +124,50 @@ actor IntegrationService {
         return [ConfigurationTransaction(profileID: owner.id, title: "Install \(integration.name)", detail: "Provider reports the package installed in the canonical profile. Other profiles need enablement and fresh tool discovery; account sign-in and functional use remain unverified.", state: .applied)]
     }
 
+    func installedPlugins(for profile: Profile) async throws -> [IntegrationStatus] {
+        let lock = try ProfileOperationLock(home: profile.canonicalHome)
+        defer { withExtendedLifetime(lock) {} }
+        return try await packageInventory(profile)
+    }
+
+    func reconcilePlugins(_ desired: [IntegrationStatus], for profile: Profile) async throws -> [CapabilityProvisioning.Item] {
+        let lock = try ProfileOperationLock(home: profile.canonicalHome)
+        defer { withExtendedLifetime(lock) {} }
+        try SharingService.validatePluginRuntimeLocation(profile)
+        var installed = try await packageInventory(profile)
+        var results: [CapabilityProvisioning.Item] = []
+        for plugin in desired where plugin.installed == .shared && plugin.desiredEnabled {
+            try Task.checkCancellation()
+            let selector = plugin.source
+            guard (try? Self.validatePluginSelector(selector)) != nil else { continue }
+            if let current = installed.first(where: { $0.source == selector && $0.installed == .shared }) {
+                results.append(.init(kind: "plugin", name: selector, installation: current.desiredEnabled ? "installed" : "disabled"))
+                continue
+            }
+            if installed.contains(where: { $0.source == selector && $0.compatibility == .unavailable }) {
+                results.append(.init(kind: "plugin", name: selector, installation: "unavailable"))
+                continue
+            }
+            do {
+                _ = try await cli(profile, ["plugin", "add", selector, "--json"])
+                installed = try await packageInventory(profile)
+                let checked = installed.first(where: { $0.source == selector && $0.installed == .shared })
+                results.append(.init(kind: "plugin", name: selector,
+                                     installation: checked.map { $0.desiredEnabled ? "installed" : "disabled" } ?? "unverified"))
+            } catch {
+                try Task.checkCancellation()
+                results.append(.init(kind: "plugin", name: selector, installation: "retry pending"))
+            }
+        }
+        return results
+    }
+
+    private func packageInventory(_ profile: Profile) async throws -> [IntegrationStatus] {
+        let data = try await cli(profile, ["plugin", "list", "--json"])
+        let decoded = try JSONDecoder().decode(JSONValue.self, from: data)
+        return Self.decodePlugins(decoded, profile: profile)
+    }
+
     static func validatePluginSelector(_ selector: String) throws {
         guard selector.count <= 256, selector.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]*@[A-Za-z0-9][A-Za-z0-9_.-]*$", options: .regularExpression) != nil else {
             throw DeckError.message("Use a provider catalogue selector in the form plugin@marketplace. URLs, inline arguments and credentials are not accepted.")
