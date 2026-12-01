@@ -31,6 +31,21 @@ final class MCPAuthorizationServiceTests: XCTestCase {
         XCTAssertFalse(MCPServerAuthorization(name: "bearer", authStatus: "bearerToken", toolCount: 1, pluginID: nil).canStartOAuth)
     }
 
+    func testCurrentProviderReportsNameKeyedToolsAndDiscoveryErrors() throws {
+        let discovered = try XCTUnwrap(MCPAuthorizationService.decodeServer(.object([
+            "name": .string("fixture"), "authStatus": .string("unsupported"),
+            "tools": .object(["ping": .object([:]), "status": .object([:])])
+        ])))
+        XCTAssertEqual(discovered.toolCount, 2)
+        XCTAssertFalse(discovered.discoveryFailed)
+        let failed = try XCTUnwrap(MCPAuthorizationService.decodeServer(.object([
+            "name": .string("fixture"), "authStatus": .string("unsupported"),
+            "tools": .object([:]), "toolsError": .string("provider-private error")
+        ])))
+        let items = CapabilityProvisioning.describeServers(configured: [:], servers: [failed], isolatedOAuth: false)
+        XCTAssertEqual(items.first?.discovery, "provider discovery failed")
+    }
+
     func testProviderErrorIsClassifiedWithoutDisplayingPrivateText() {
         XCTAssertEqual(MCPAuthorizationError.classify("OAuth link is not owned by the user"), .browserAccountMismatch)
         XCTAssertEqual(MCPAuthorizationError.classify("request timed out"), .timedOut)

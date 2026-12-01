@@ -6,6 +6,7 @@ struct MCPServerAuthorization: Identifiable, Sendable {
     let authStatus: String
     let toolCount: Int
     let pluginID: String?
+    var discoveryFailed = false
 
     var canStartOAuth: Bool { !["unsupported", "bearerToken"].contains(authStatus) }
     var summary: String {
@@ -159,8 +160,9 @@ actor MCPAuthorizationService {
         guard let name = item["name"].string, !name.isEmpty,
               let authStatus = item["authStatus"].string else { return nil }
         return MCPServerAuthorization(name: name, authStatus: authStatus,
-                                      toolCount: item["tools"].array?.count ?? 0,
-                                      pluginID: item["pluginId"].string)
+                                      toolCount: item["tools"].object?.count ?? item["tools"].array?.count ?? 0,
+                                      pluginID: item["pluginId"].string,
+                                      discoveryFailed: item["toolsError"].string != nil)
     }
 
     static func credentialFileIsPrivate(home: String) -> Bool {

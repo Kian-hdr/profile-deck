@@ -84,7 +84,8 @@ actor CapabilityProvisioning {
         items += await discover(profile)
         guard !Task.isCancelled else { return false }
         return publish(profile, items) && !items.contains {
-            $0.installation.hasPrefix("waiting") || $0.installation == "retry pending" || $0.installation == "unverified"
+            $0.installation.hasPrefix("waiting") || $0.installation == "retry pending"
+                || $0.installation == "unverified" || $0.discovery == "provider discovery failed"
         }
     }
 
@@ -116,7 +117,8 @@ actor CapabilityProvisioning {
             }
             var item = Item(kind: kind, name: name, installation: configured[name] == nil ? "provider-managed" : "configured")
             if let server {
-                item.discovery = server.toolCount == 0 ? "no tools reported" : "\(server.toolCount) tools reported"
+                item.discovery = server.discoveryFailed ? "provider discovery failed"
+                    : server.toolCount == 0 ? "no tools reported" : "\(server.toolCount) tools reported"
                 switch server.authStatus {
                 case "notLoggedIn": item.authorization = "provider sign-in required"
                 case "oAuth": item.authorization = isolatedOAuth ? "provider reports profile OAuth" : "provider reports OAuth; profile isolation unverified"

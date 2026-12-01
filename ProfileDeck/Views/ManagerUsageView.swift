@@ -59,7 +59,10 @@ struct ManagerUsageView: View {
             }
             .font(.caption.weight(.medium))
             if window.usedPercent.isFinite, (0...100).contains(window.usedPercent) {
-                AllowanceMeter(window: window, isFresh: fresh)
+                ProgressView(value: window.usedFraction)
+                    .progressViewStyle(.linear)
+                    .tint(UsageMeterTint.forUsedPercent(window.usedPercent).color)
+                    .accessibilityLabel("\(window.label) usage consumed\(fresh ? "" : ", cached")")
             }
             if let reset = window.resetsAt {
                 Text("Resets \(reset.formatted(.dateTime.month().day().hour().minute().timeZone()))")
@@ -77,7 +80,16 @@ struct ManagerUsageView: View {
                 Text(spend.sourceName).foregroundStyle(.secondary).lineLimit(1)
             }
             .font(.caption)
-            APIUsageMeter(spend: spend, isFresh: snapshot.error == nil && spend.warning == nil)
+            if let percent = spend.budgetUsedPercent {
+                LabeledContent(spend.budgetLabel, value: "\(Int(percent.rounded()))% used")
+                    .font(.caption)
+                ProgressView(value: percent, total: 100)
+                    .progressViewStyle(.linear)
+                    .tint(UsageMeterTint.forUsedPercent(percent).color)
+                    .accessibilityLabel(spend.budgetLabel)
+            } else {
+                Text(spend.budgetUnavailableReason).font(.caption).foregroundStyle(.secondary)
+            }
             Text("Organization spend · Updated \(spend.fetchedAt.formatted(date: .abbreviated, time: .shortened))")
                 .font(.caption2).foregroundStyle(.secondary)
                 .help(spend.warning ?? snapshot.error ?? snapshot.source)

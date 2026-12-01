@@ -13,24 +13,16 @@ struct RootView: View {
     }
 
     var body: some View {
-        Group {
-            if model.section == .settings {
-                DeckSettingsView(model: model)
-            } else {
+        TabView(selection: $model.section) {
+            Tab("Profiles", systemImage: "person.crop.rectangle.stack", value: AppSection.profiles) {
                 content
+            }
+            Tab("Settings", systemImage: "gear", value: AppSection.settings) {
+                DeckSettingsView(model: model)
             }
         }
         .navigationTitle("Profile Deck")
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("View", selection: $model.section) {
-                    Text("Profiles").tag(AppSection.profiles)
-                    Text("Settings").tag(AppSection.settings)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 196)
-            }
             ToolbarItem(placement: .primaryAction) {
                 if model.section != .settings {
                     Button { addingProfile = true } label: {
@@ -76,24 +68,19 @@ struct RootView: View {
             ContentUnavailableView("Profile storage unavailable", systemImage: "externaldrive.badge.exclamationmark",
                                    description: Text(model.storageFailure ?? "Reopen Profile Deck to retry."))
         } else if !profiles.isEmpty {
-            List(selection: $model.selectedProfileID) {
+            List {
                 ForEach(profiles) { profile in
-                    profileCard(profile)
-                        .tag(profile.id)
-                        .listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16))
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                        .contextMenu { profileActions(profile) }
+                    profileRow(profile)
+                        .contextMenu {
+                            Button("Remove Registration…", role: .destructive) {
+                                removingProfile = profile
+                            }
+                        }
                 }
+                .onMove(perform: reorder)
             }
-            .listStyle(.plain)
-            .contentMargins(.vertical, 7, for: .scrollContent)
+            .listStyle(.inset)
             .accessibilityLabel("Profiles")
-            .onKeyPress(.return) {
-                guard let profile = model.selectedProfile else { return .ignored }
-                activate(profile)
-                return .handled
-            }
         } else if model.isLoading || !model.registryLoaded {
             ProgressView("Loading profiles…")
         } else {
@@ -105,64 +92,51 @@ struct RootView: View {
         }
     }
 
-    private func profileCard(_ profile: Profile) -> some View {
+    private func profileRow(_ profile: Profile) -> some View {
         let snapshot = model.deck.usage.first { $0.profileID == profile.id }
         let running = model.runtime[profile.id]?.state == .open
         let opening = model.opening.contains(profile.id)
-        return VStack(alignment: .leading, spacing: 13) {
-            HStack(spacing: 9) {
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(.tertiary)
+                    .help("Drag to reorder")
+                    .accessibilityHidden(true)
                 Button { activate(profile) } label: {
-                    HStack(spacing: 11) {
+                    HStack {
                         ProfileGlyph(profile: profile)
-                            .font(.system(size: 24))
-                            .frame(width: 42, height: 42)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-                        VStack(alignment: .leading, spacing: 3) {
+                            .font(.title2)
+                        VStack(alignment: .leading) {
                             Text(profile.name).font(.headline).lineLimit(1)
-                            Text(status(for: profile))
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                            Text(status(for: profile)).font(.caption).foregroundStyle(.secondary)
                         }
-                        Spacer(minLength: 8)
+                        Spacer(minLength: 0)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Open \(profile.name)")
+                .accessibilityLabel(profile.name)
                 .accessibilityValue(status(for: profile))
+                .accessibilityHint("Open or switch to this profile")
                 .disabled(opening)
 
-                Button("Edit") { editingProfile = profile }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("Edit \(profile.name)")
-                if running {
-                    Button("Quit…") { quittingProfile = profile }
-                        .buttonStyle(.bordered)
+                ControlGroup {
+                    Button("Edit") { editingProfile = profile }
+                        .accessibilityLabel("Edit \(profile.name)")
+                    Button("Quit") { quittingProfile = profile }
                         .accessibilityLabel("Quit \(profile.name)")
-                }
-                Button(opening ? "Opening…" : running ? "Switch" : "Open") { activate(profile) }
-                    .buttonStyle(.borderedProminent)
+                        .disabled(!running)
+                    Button { activate(profile) } label: {
+                        Text(running ? "Switch" : "Open").frame(minWidth: 44)
+                    }
                     .accessibilityLabel(running ? "Switch to \(profile.name)" : "Open \(profile.name)")
                     .disabled(opening)
-                Menu { profileActions(profile) } label: {
-                    Label("Actions for \(profile.name)", systemImage: "ellipsis.circle")
-                        .labelStyle(.iconOnly)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
                 .fixedSize()
-                .help("Reorder or remove \(profile.name)")
             }
             ManagerUsageView(profile: profile, snapshot: snapshot)
         }
-        .padding(14)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 13))
-        .overlay {
-            RoundedRectangle(cornerRadius: 13)
-                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
+        .padding(.vertical, 6)
     }
 
     private func activate(_ profile: Profile) {
@@ -170,13 +144,13 @@ struct RootView: View {
         model.open(profile)
     }
 
-    @ViewBuilder private func profileActions(_ profile: Profile) -> some View {
-        Button("Move Up") { model.order = .manual; model.move(profile, offset: -1) }
-            .disabled(profiles.first?.id == profile.id)
-        Button("Move Down") { model.order = .manual; model.move(profile, offset: 1) }
-            .disabled(profiles.last?.id == profile.id)
-        Divider()
-        Button("Remove Registration…", role: .destructive) { removingProfile = profile }
+    private func reorder(_ source: IndexSet, _ destination: Int) {
+        let ids = profiles.map(\.id)
+        guard source.count == 1, let index = source.first, ids.indices.contains(index),
+              (0...ids.count).contains(destination), destination != index, destination != index + 1 else { return }
+        model.order = .manual
+        model.reorderManually(moving: ids[index], before: destination < ids.count ? ids[destination] : nil,
+                              visibleIDs: ids)
     }
 
     private func status(for profile: Profile) -> String {

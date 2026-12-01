@@ -178,7 +178,7 @@ final class NativeAdapterTests: XCTestCase {
         model.startRuntimeMonitoring()
         defer { model.stopMonitoring() }
         let adapter = NativeAdapter()
-        let opened = try await adapter.open(profile: profile)
+        let opened = try await adapter.open(profile: profile, namedDockCopies: true)
         XCTAssertEqual(opened.state, .open)
         let pid = try XCTUnwrap(opened.pid)
         XCTAssertEqual(NSRunningApplication(processIdentifier: pid)?.bundleURL?.path, named.path)
