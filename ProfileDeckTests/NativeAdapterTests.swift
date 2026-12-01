@@ -160,6 +160,70 @@ final class NativeAdapterTests: XCTestCase {
         XCTAssertNil(model.runtime[profile.id]?.pid)
     }
 
+    @MainActor func testFreshManagerRediscoversAnAlreadyRunningIsolatedClient() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("ProfileDeckRelaunchTests-" + UUID().uuidString)
+        let app = root.appendingPathComponent("Fixture.app")
+        let binaries = app.appendingPathComponent("Contents/MacOS")
+        let home = root.appendingPathComponent("running-home")
+        let data = root.appendingPathComponent("running-data")
+        let manager = root.appendingPathComponent("manager")
+        let process = Process()
+        defer {
+            if process.isRunning {
+                process.terminate()
+                process.waitUntilExit()
+            }
+            try? files.removeItem(at: root)
+        }
+        for directory in [binaries, home, data, manager] {
+            try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let executable = binaries.appendingPathComponent("Fixture")
+        try files.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: executable)
+        let info = ["CFBundleIdentifier": "com.openai.codex", "CFBundleExecutable": "Fixture"]
+        let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        try plist.write(to: app.appendingPathComponent("Contents/Info.plist"))
+
+        var running = Profile(name: "Open fixture", homePath: home.path, dataPath: data.path, appPath: app.path)
+        var closed = Profile(name: "Closed fixture", homePath: root.appendingPathComponent("closed-home").path,
+                             dataPath: root.appendingPathComponent("closed-data").path, appPath: app.path)
+        running.localThreadLinksEnabled = false
+        closed.localThreadLinksEnabled = false
+        running.automaticSharing = false
+        closed.automaticSharing = false
+        process.executableURL = executable
+        process.arguments = ["30"]
+        process.environment = ["CODEX_HOME": running.homePath, "CODEX_ELECTRON_USER_DATA_PATH": running.dataPath]
+        try process.run()
+        let pid = process.processIdentifier
+        try files.createSymbolicLink(atPath: data.appendingPathComponent("SingletonLock").path,
+                                     withDestinationPath: "fixture-host-\(pid)")
+
+        let store = DeckStore(directory: manager)
+        var registry = PersistedDeck()
+        registry.profiles = [closed, running]
+        registry.settings.launchAtLogin = false
+        try await store.save(registry, revision: 1)
+        let freshManager = AppModel(directory: manager, demo: false, loginItemService: FixtureLoginItemService())
+        defer { freshManager.stopMonitoring() }
+        XCTAssertTrue(freshManager.runtime.isEmpty)
+
+        await freshManager.bootstrap()
+        for _ in 0..<40 where freshManager.runtime[running.id] == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        XCTAssertTrue(freshManager.registryLoaded)
+        XCTAssertEqual(freshManager.runtime[closed.id]?.state, .closed)
+        XCTAssertNil(freshManager.runtime[closed.id]?.pid)
+        XCTAssertEqual(freshManager.runtime[running.id]?.state, .open)
+        XCTAssertEqual(freshManager.runtime[running.id]?.pid, pid)
+        XCTAssertTrue(process.isRunning)
+        try await freshManager.prepareForQuit()
+        XCTAssertTrue(process.isRunning)
+    }
+
     func testRuntimeDisplayIgnoresPollTimestampsButNotWindowChanges() {
         let id = UUID()
         let previous = RuntimeSnapshot(profileID: id, state: .open,
@@ -231,4 +295,13 @@ final class NativeAdapterTests: XCTestCase {
         for entry in arguments + environment { result.append(Data(entry.utf8)); result.append(0) }
         return result
     }
+}
+
+@MainActor
+private final class FixtureLoginItemService: LoginItemServicing {
+    let status: LoginItemStatus = .notRegistered
+
+    func register() throws { XCTFail("A runtime fixture must not register a login item") }
+    func unregister() throws { XCTFail("A runtime fixture must not unregister a login item") }
+    func openSystemSettings() { XCTFail("A runtime fixture must not open System Settings") }
 }

@@ -68,6 +68,9 @@ enum ProfileActivation {
         if target.windowID == nil {
             target = try await NativeWindowFocus.shared.prepare(identity: identity)
         }
+        if target.requiresExactWindow && target.windowID == nil {
+            throw target.accessibilityAvailable ? Failure.windowSelectionUnavailable : Failure.accessibilityRequired
+        }
         // Activation and arrival at the selected window are separate evidence.
         // Allow a Space transition to finish without sending more activation requests.
         do {
@@ -76,9 +79,10 @@ enum ProfileActivation {
                 return app.isActive && NativeWindowFocus.isVisible(pid: identity.pid, target: target) ? .active : .inactive
             }, request: { _ in false }, attempts: 60, retryAt: nil)
         } catch Failure.notActivated {
-            if !(try application(for: identity)).isActive { throw Failure.notActivated }
-            if target.accessibilityAvailable && target.windowID == nil { throw Failure.windowSelectionUnavailable }
-            if !target.accessibilityAvailable && target.windowID == nil { throw Failure.accessibilityRequired }
+            _ = try application(for: identity)
+            // Foreground activation was already verified. Without Accessibility
+            // we cannot distinguish an off-Space window from a minimized one.
+            if !target.accessibilityAvailable { throw Failure.accessibilityRequired }
             throw Failure.windowNotVisible
         }
     }

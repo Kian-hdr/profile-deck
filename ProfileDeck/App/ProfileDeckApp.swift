@@ -59,6 +59,7 @@ import AppKit
     }
 
     private func openManager() {
+        model.scheduleRuntimeRecheck()
         NSApp.setActivationPolicy(.regular)
         if let managerWindow {
             managerWindow.deminiaturize(nil)
@@ -124,7 +125,10 @@ import AppKit
                 }.keyboardShortcut("k")
             }
             CommandMenu("Profiles") {
-                Button("Refresh Status") { Task { await delegate.model.refresh() } }
+                Button("Refresh Status") {
+                    delegate.model.scheduleRuntimeRecheck()
+                    Task { await delegate.model.refresh() }
+                }
                     .keyboardShortcut("r")
                 Button("Show or Hide Floating Tabs") {
                     NotificationCenter.default.post(name: .deckToggleTabs, object: nil)

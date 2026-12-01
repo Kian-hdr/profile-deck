@@ -14,8 +14,9 @@ struct ManagerUsageView: View {
         } else if let snapshot, !snapshot.windows.isEmpty {
             subscriptionUsage(snapshot)
         } else if authMode == .apiKey {
-            Text(profile.billingSourceID == nil ? "Link a spending source in Edit to see API costs." : "API costs are unavailable.")
+            Text("API costs unavailable")
                 .font(.caption).foregroundStyle(.secondary)
+                .help(snapshot?.error ?? "")
         } else if snapshot?.error != nil {
             Text("Usage unavailable").font(.caption).foregroundStyle(.secondary)
                 .help(snapshot?.error ?? "")

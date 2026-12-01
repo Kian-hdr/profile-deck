@@ -211,7 +211,7 @@ struct FloatingTabsView: View {
     private func activate(_ profile: Profile) {
         let presentation = presentation(for: profile)
         guard presentation.allowsActivation else { return }
-        model.activateFloatingTab(profile)
+        model.activateProfile(profile)
     }
 }
 

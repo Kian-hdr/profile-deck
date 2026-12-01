@@ -7,6 +7,7 @@ actor CapabilityProvisioning {
         var installation: String
         var discovery = "unverified"
         var authorization = "unverified"
+        var pluginID: String? = nil
     }
 
     struct Report: Codable, Sendable {
@@ -80,7 +81,7 @@ actor CapabilityProvisioning {
         }
 
         guard !Task.isCancelled, await runtime(profile).state == .closed else { return false }
-        items += await discover(profile)
+        items += await discover(profile, prepareLocalOAuth: true)
         guard !Task.isCancelled else { return false }
         return publish(profile, items) && !items.contains {
             $0.installation.hasPrefix("waiting") || $0.installation == "retry pending"
@@ -88,17 +89,30 @@ actor CapabilityProvisioning {
         }
     }
 
-    private func discover(_ profile: Profile) async -> [Item] {
+    private func discover(_ profile: Profile, prepareLocalOAuth: Bool = false) async -> [Item] {
         let authorization = MCPAuthorizationService(profile: profile)
-        let config = try? await authorization.configurationValues()
+        let response = try? await authorization.configurationResponse()
         let servers = try? await authorization.listServers()
         await authorization.close()
+        let config = response?["config"].object
         let configured = config?["mcp_servers"]?.object ?? [:]
-        let isolatedOAuth = config?["mcp_oauth_credentials_store"]?.string == "file"
+        let usesProfileStore = config?["mcp_oauth_credentials_store"]?.string == "file"
+        let isolatedOAuth = usesProfileStore
             && MCPAuthorizationService.credentialFileIsPrivate(home: profile.canonicalHome)
         var items = Self.describeServers(configured: configured, servers: servers, isolatedOAuth: isolatedOAuth)
         if servers == nil {
             items.append(.init(kind: "mcp", name: "Provider discovery", installation: "retry pending"))
+        }
+        if usesProfileStore {
+            items.append(.init(kind: "mcp", name: "Local OAuth storage", installation: "profile credential store configured"))
+        } else if prepareLocalOAuth, !Task.isCancelled, let response, let servers,
+                  let version = MCPAuthorizationService.automaticStorageVersion(response, profile: profile, servers: servers) {
+            do {
+                try await MCPAuthorizationService.prepareIsolatedStorage(profile: profile, expectedVersion: version)
+                items.append(.init(kind: "mcp", name: "Local OAuth storage", installation: "profile credential store configured"))
+            } catch {
+                items.append(.init(kind: "mcp", name: "Local OAuth storage", installation: "retry pending"))
+            }
         }
         items.append(.init(kind: "connector", name: "Hosted account connectors", installation: "provider-managed",
                            authorization: "provider exposes no headless authorization route"))
@@ -107,20 +121,23 @@ actor CapabilityProvisioning {
 
     static func describeServers(configured: [String: JSONValue], servers: [MCPServerAuthorization]?,
                                 isolatedOAuth: Bool) -> [Item] {
-        let names = Set(configured.keys).union((servers ?? []).map(\.name))
-        return names.sorted().map { name in
-            let server = servers?.first(where: { $0.name == name })
-            let kind = server?.pluginID == nil ? "mcp" : "connector"
-            if configured[name]?.object?["enabled"]?.bool == false {
-                return Item(kind: kind, name: name, installation: "disabled")
-            }
-            var item = Item(kind: kind, name: name, installation: configured[name] == nil ? "provider-managed" : "configured")
+        func describe(_ name: String, configuration: JSONValue?, server: MCPServerAuthorization?) -> Item {
+            let pluginID = server?.pluginID
+            let kind = pluginID == nil ? "mcp" : "connector"
+            if configuration?["enabled"].bool == false { return Item(kind: kind, name: name, installation: "disabled") }
+            var item = Item(kind: kind, name: name,
+                            installation: configuration == nil ? "provider-managed" : "configured", pluginID: pluginID)
             if let server {
                 item.discovery = server.discoveryFailed ? "provider discovery failed"
                     : server.toolCount == 0 ? "no tools reported" : "\(server.toolCount) tools reported"
                 switch server.authStatus {
                 case "notLoggedIn": item.authorization = "provider sign-in required"
-                case "oAuth": item.authorization = isolatedOAuth ? "provider reports profile OAuth" : "provider reports OAuth; profile isolation unverified"
+                case "oAuth":
+                    if pluginID != nil {
+                        item.authorization = "provider reports connector OAuth"
+                    } else {
+                        item.authorization = isolatedOAuth ? "provider reports profile OAuth" : "provider reports OAuth; profile isolation unverified"
+                    }
                 case "bearerToken": item.authorization = "provider reports bearer token configuration"
                 case "unsupported": item.authorization = "provider does not expose OAuth"
                 default: break
@@ -128,6 +145,15 @@ actor CapabilityProvisioning {
             }
             return item
         }
+        let direct = (servers ?? []).filter { $0.pluginID == nil }
+        let names = Set(configured.keys).union(direct.map(\.name))
+        let directItems = names.sorted().map { name in
+            describe(name, configuration: configured[name], server: direct.first { $0.name == name })
+        }
+        let connectorItems = (servers ?? []).filter { $0.pluginID != nil }.map { server in
+            describe(server.name, configuration: nil, server: server)
+        }
+        return directItems + connectorItems
     }
 
     func retainProfiles(_ ids: Set<UUID>) {

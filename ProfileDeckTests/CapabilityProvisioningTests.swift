@@ -25,6 +25,20 @@ final class CapabilityProvisioningTests: XCTestCase {
         XCTAssertEqual(byName["signedIn"]?.discovery, "no tools reported")
     }
 
+    func testDisabledDirectMCPDoesNotHideProviderConnectorWithSameName() {
+        let hosted = MCPServerAuthorization(name: "gmail", authStatus: "oAuth", toolCount: 30, pluginID: "gmail@catalog")
+        let items = CapabilityProvisioning.describeServers(
+            configured: ["gmail": .object(["enabled": .bool(false)])], servers: [hosted], isolatedOAuth: true
+        )
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items.first(where: { $0.kind == "mcp" })?.installation, "disabled")
+        let connector = items.first(where: { $0.kind == "connector" })
+        XCTAssertEqual(connector?.pluginID, "gmail@catalog")
+        XCTAssertEqual(connector?.installation, "provider-managed")
+        XCTAssertEqual(connector?.discovery, "30 tools reported")
+        XCTAssertEqual(connector?.authorization, "provider reports connector OAuth")
+    }
+
     func testOptOutPublishesStateWithoutConnectingResources() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

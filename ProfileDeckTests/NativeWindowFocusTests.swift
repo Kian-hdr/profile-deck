@@ -31,6 +31,17 @@ final class NativeWindowFocusTests: XCTestCase {
         let target = WindowFocusTarget(windowID: 7, fullScreen: true, accessibilityAvailable: true)
         XCTAssertFalse(NativeWindowFocus.visible(pid: 42, target: target, entries: []))
     }
+    func testMenuStripDoesNotObscureTheOnlyClientWindow() {
+        var strip = entry(8)
+        strip[kCGWindowBounds as String] = [
+            "X": 0, "Y": 0, "Width": 1800, "Height": 39
+        ]
+        let target = NativeWindowFocus.withoutAccessibility(pid: 42, entries: [entry(7), strip])
+        XCTAssertEqual(target.windowID, 7)
+        XCTAssertTrue(NativeWindowFocus.visible(pid: 42, target: target, entries: [entry(7), strip]))
+        XCTAssertFalse(NativeWindowFocus.visible(pid: 42, target: target, entries: [strip]))
+    }
+
     func testWithoutPermissionOneWindowCanBeVerifiedButMultipleCannot() {
         let single = NativeWindowFocus.withoutAccessibility(pid: 42, entries: [entry(7), entry(9, pid: 99)])
         XCTAssertEqual(single.windowID, 7)

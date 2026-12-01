@@ -132,7 +132,8 @@ struct MenuContentView: View {
         profileOrder = DeckLogic.manuallyOrdered(model.deck.profiles).filter { !$0.hidden }.map(\.id)
         search = ""; selectedID = nil
         Task { @MainActor in await Task.yield(); searchFocused = true }
-        Task { await model.refreshRuntime(); await model.refresh() }
+        model.scheduleRuntimeRecheck()
+        Task { await model.refresh() }
     }
     private func moveSelection(_ direction: Int) {
         guard !profiles.isEmpty else { return }
@@ -164,10 +165,7 @@ struct MenuContentView: View {
                     unread + partial + "Org spend · UTC · " + age(spend.fetchedAt, now: now))
         }
         if (snapshot?.observedAuthMode ?? profile.verifiedAuthMode ?? profile.authMode) == .apiKey {
-            if profile.billingSourceID != nil {
-                return ("API spending unavailable", unread + (snapshot?.error ?? "Check the linked source in the manager"))
-            }
-            return ("API spending not linked", unread + "Choose a spending source in the manager")
+            return ("API spending unavailable", unread + (snapshot?.error ?? "Waiting for account usage"))
         }
         if let snapshot, let window = snapshot.windows.first,
            window.usedPercent.isFinite, (0...100).contains(window.usedPercent) {

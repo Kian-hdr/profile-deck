@@ -387,9 +387,13 @@ actor SharingService {
         return ConfigurationSnapshot(values: userValues, version: version, effectiveValues: response["config"].object)
     }
 
-    func applyIntegrationEdit(profile: Profile, edits: [String: JSONValue], title: String) async throws -> ConfigurationTransaction {
+    func applyIntegrationEdit(profile: Profile, edits: [String: JSONValue], title: String,
+                              expectedVersion: String? = nil) async throws -> ConfigurationTransaction {
         guard await runtime(profile).state == .closed else { return pending(profile, "Close this profile to apply the integration change.") }
         let current = try await readConfiguration(profile)
+        guard expectedVersion.map({ $0 == current.version }) ?? true else {
+            return pending(profile, "Configuration changed during setup. Profile Deck will retry with the latest settings.")
+        }
         let previous = Dictionary(uniqueKeysWithValues: edits.keys.map { ($0, Self.value(in: current.values, key: $0)) })
         var transaction = try saveRecovery(RecoveryRecord(profile: profile, kind: "configuration", previousValues: previous, appliedValues: edits), title: title)
         do {

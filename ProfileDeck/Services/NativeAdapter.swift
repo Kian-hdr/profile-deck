@@ -19,6 +19,33 @@ actor NativeAdapter {
     func snapshot(profile: Profile) async -> RuntimeSnapshot { await inspect(profile: profile) }
 
     func inspect(profile: Profile) async -> RuntimeSnapshot {
+        let discovery = await discoverRunningClients()
+        return inspect(profile: profile, discovery: discovery)
+    }
+
+    func inspect(profiles: [Profile]) async -> [RuntimeSnapshot] {
+        let discovery = await discoverRunningClients()
+        return profiles.map { inspect(profile: $0, discovery: discovery) }
+    }
+
+    private struct RunningClients {
+        var pids: [Int32]
+        var identities: [Int32: NativeProcessIdentity]
+        var windowEntries: [[String: Any]]
+    }
+
+    private func discoverRunningClients() async -> RunningClients {
+        let pids = await MainActor.run {
+            NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").map(\.processIdentifier)
+        }
+        let identities = Dictionary(uniqueKeysWithValues: pids.compactMap { pid in
+            Self.readIdentity(pid: pid).map { (pid, $0) }
+        })
+        let entries = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return RunningClients(pids: pids, identities: identities, windowEntries: entries)
+    }
+
+    private func inspect(profile: Profile, discovery: RunningClients) -> RuntimeSnapshot {
         var result = RuntimeSnapshot(profileID: profile.id)
         let infoURL = URL(fileURLWithPath: profile.appPath).appendingPathComponent("Contents/Info.plist")
         let info = (try? Data(contentsOf: infoURL)).flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
@@ -34,23 +61,21 @@ actor NativeAdapter {
             return result
         }
         let expectedExecutable = Self.canonical(URL(fileURLWithPath: profile.appPath).appendingPathComponent("Contents/MacOS/\(executableName)").path)
-        let candidatePIDs = await MainActor.run {
-            NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").map(\.processIdentifier)
-        }
         let lockURL = URL(fileURLWithPath: profile.canonicalData).appendingPathComponent("SingletonLock")
         let lockTarget = try? FileManager.default.destinationOfSymbolicLink(atPath: lockURL.path)
         let lockPID = lockTarget.flatMap(Self.pidFromLock)
-        var candidates = candidatePIDs
+        var candidates = discovery.pids
         if let lockPID, !candidates.contains(lockPID), Darwin.kill(lockPID, 0) == 0 { candidates.append(lockPID) }
         var matches: [NativeProcessIdentity] = []
         var ambiguous = false
         for pid in candidates {
             // A different ChatGPT account may be exiting while we inspect it.
             // Its transient PID must not make every other profile unknown.
-            if let executable = Self.readExecutablePath(pid: pid),
+            let discovered = discovery.identities[pid]
+            if let executable = discovered?.executable ?? Self.readExecutablePath(pid: pid),
                !Self.matchesExecutable(executable, profile: profile, original: expectedExecutable),
                lockPID != pid { continue }
-            guard let identity = Self.readIdentity(pid: pid) else {
+            guard let identity = discovered ?? Self.readIdentity(pid: pid) else {
                 if lockPID == pid || Darwin.kill(pid, 0) == 0 { ambiguous = true }
                 continue
             }
@@ -63,7 +88,7 @@ actor NativeAdapter {
             result.pid = identity.pid; result.processStart = identity.start
             result.state = .open
             result.detail = "Process identity and isolated profile paths match. Task status is unavailable."
-            result.windows = Self.windows(pid: identity.pid)
+            result.windows = Self.windows(pid: identity.pid, entries: discovery.windowEntries)
             result.capabilities.append(Capability(id: "focus", available: true, detail: "Activate this verified process. Exact window selection is unavailable."))
         } else if matches.count > 1 || ambiguous {
             result.state = .unknown
@@ -213,11 +238,12 @@ actor NativeAdapter {
         guard result.exitCode == 0 else { throw DeckError.message("The provider could not save this API login. The key was not logged by Profile Deck.") }
     }
 
-    func usage(profile: Profile) async -> UsageSnapshot {
+    func usage(profile: Profile, billingMatchName: String? = nil, reservedBillingIDs: Set<String> = []) async -> UsageSnapshot {
         // Explicit organization billing links do not require a native login or process.
         // This reading supplies no new evidence about the native account identity.
         if profile.hasLinkedAPIBilling, let sourceID = profile.billingSourceID {
             var snapshot = UsageSnapshot(profileID: profile.id, source: "Organization costs via Prompt Balance")
+            snapshot.resolvedBillingSourceID = sourceID
             do { snapshot.apiSpend = try await billing.read(sourceID: sourceID) }
             catch { snapshot.error = error.localizedDescription }
             return snapshot
@@ -237,11 +263,20 @@ actor NativeAdapter {
             case "apiKey":
                 snapshot.observedAuthMode = .apiKey
                 await rpc.close()
-                if let sourceID = profile.billingSourceID {
+                let sourceID: String?
+                if let saved = profile.billingSourceID {
+                    sourceID = saved
+                } else if let billingMatchName {
+                    sourceID = try await billing.sourceID(matching: billingMatchName, excluding: reservedBillingIDs)
+                } else {
+                    sourceID = nil
+                }
+                if let sourceID {
+                    snapshot.resolvedBillingSourceID = sourceID
                     snapshot.apiSpend = try await billing.read(sourceID: sourceID)
                     snapshot.source = "Organization costs via Prompt Balance"
                 } else {
-                    snapshot.error = "Choose a spending source in profile details to show organization API costs."
+                    snapshot.error = "No uniquely matching API spending account is available for this profile."
                 }
             default:
                 throw DeckError.message("Sign in through this profile's native window to read account usage.")
@@ -346,8 +381,7 @@ actor NativeAdapter {
         return (canonical(homePath), canonical(dataPath))
     }
 
-    nonisolated private static func windows(pid: Int32) -> [NativeWindow] {
-        guard let entries = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+    nonisolated private static func windows(pid: Int32, entries: [[String: Any]]) -> [NativeWindow] {
         return entries.compactMap { entry in
             guard (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
                   (entry[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,

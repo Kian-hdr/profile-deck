@@ -10,8 +10,6 @@ struct ProfileEditor: View {
     @State private var data = ""
     @State private var adopting = false
     @State private var automaticSharing = true
-    @State private var billingSourceID = ""
-    @State private var billingSources: [BillingSource] = []
     @State private var busy = false
     @State private var error: String?
     @FocusState private var nameFocused: Bool
@@ -63,15 +61,6 @@ struct ProfileEditor: View {
                     PathPicker(title: "Application data", path: $data)
                 }
             }
-            if let existing, (existing.verifiedAuthMode ?? existing.authMode) == .apiKey {
-                Picker("Spending source", selection: $billingSourceID) {
-                    Text("Not linked").tag("")
-                    ForEach(billingSources) { Text($0.name).tag($0.id) }
-                    if !billingSourceID.isEmpty && !billingSources.contains(where: { $0.id == billingSourceID }) {
-                        Text("Saved source unavailable").tag(billingSourceID)
-                    }
-                }
-            }
             if let error {
                 Text(error)
                     .font(.callout)
@@ -92,7 +81,6 @@ struct ProfileEditor: View {
         .interactiveDismissDisabled(busy)
         .onAppear {
             name = existing?.name ?? ""
-            billingSourceID = existing?.billingSourceID ?? ""
             automaticSharing = existing?.automaticallySharesResources ?? true
             if let existing {
                 accent = ProfileAccent(rawValue: existing.color) ?? .blue
@@ -102,10 +90,7 @@ struct ProfileEditor: View {
             }
             nameFocused = true
         }
-        .task {
-            guard let existing, (existing.verifiedAuthMode ?? existing.authMode) == .apiKey else { return }
-            billingSources = (try? await model.billingSources()) ?? []
-        }
+
     }
 
     private var buttonTitle: String {
@@ -133,10 +118,6 @@ struct ProfileEditor: View {
                     profile.color = accent.rawValue
                     profile.automaticSharing = automaticSharing
                     model.update(profile)
-                    let sourceID = billingSourceID.isEmpty ? nil : billingSourceID
-                    if sourceID != profile.billingSourceID {
-                        model.setBillingSource(sourceID, for: profile.id)
-                    }
                     dismiss()
                 } else {
                     let profile = try await model.addProfile(name: name, authMode: .subscription,

@@ -41,6 +41,24 @@ final class PromptBalanceUsageTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), original)
     }
 
+    func testAutomaticSourceRequiresAnExactUniqueNameAndRespectsReservedAccounts() async throws {
+        let url = try fixture(update: """
+            INSERT INTO provider_accounts VALUES('billing-2','Example API Secondary','openAIAPI','connected',NULL);
+            INSERT INTO provider_accounts VALUES('billing-3','Duplicate API','openAIAPI','connected',NULL);
+            INSERT INTO provider_accounts VALUES('billing-4','duplicate api','openAIAPI','connected',NULL);
+            """)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let service = PromptBalanceUsage(databaseURL: url)
+        let exact = try await service.sourceID(matching: "example api", excluding: [])
+        let prefix = try await service.sourceID(matching: "Example", excluding: [])
+        let duplicate = try await service.sourceID(matching: "Duplicate API", excluding: [])
+        let reserved = try await service.sourceID(matching: "Example API", excluding: ["billing-1"])
+        XCTAssertEqual(exact, "billing-1")
+        XCTAssertNil(prefix)
+        XCTAssertNil(duplicate)
+        XCTAssertNil(reserved)
+    }
+
     func testMissingTodayDoesNotBecomeZero() async throws {
         let url = try fixture(update: "UPDATE api_spend_summaries SET currentDayAvailable=0, todayUSD=0;")
         defer { try? FileManager.default.removeItem(at: url) }

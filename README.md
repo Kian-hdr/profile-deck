@@ -53,7 +53,9 @@ no Python or Node runtime is shipped.
 
 ## Profile manager
 
-Open Profile Deck from Applications, Spotlight, the menu-bar switcher, or the floating tabs. Click to select a profile, then double-click or press Return to open it. The arrow button also opens or switches to the profile. **Add Profile** creates isolated folders and automatically connects eligible shared resources. Choose existing folders or turn off automatic connections when needed. Choose how to sign in from the native ChatGPT/Codex client. Use **Edit** to change a nickname or color and **Quit** to close a running profile. Profile colors are visible in the manager, menu bar, and floating tabs. Drag a profile row to reorder it. Right-click a profile to remove its registration. Profiles and Settings share one window. Command–Comma selects the Settings tab.
+Open Profile Deck from Applications, Spotlight, the menu-bar switcher, or the floating tabs. Click to select a profile. Double-click anywhere in the row or press Return to open it. The labeled **Open** or **Switch To** button does the same thing. **Add Profile** creates isolated folders and automatically connects eligible shared resources. Choose existing folders or turn off automatic connections when needed. Choose how to sign in from the native ChatGPT/Codex client. Use **Edit** to change a nickname or color and **Quit** to close a running profile. Profile colors are visible in the manager, menu bar, and floating tabs. Drag a profile row to reorder it. Right-click a profile to remove its registration. Profiles and Settings share one window. Command–Comma selects the Settings tab.
+
+The manager checks for already-running registered profiles when Profile Deck starts or its window reopens. It identifies each instance by its separate profile folders. API spending appears automatically when a verified API profile has one matching account name in Prompt Balance. Existing saved associations are preserved.
 
 Profile Deck stays available from the menu bar when the manager window closes. Its Dock icon is visible while the manager is open or while the floating tabs are parked in the Dock.
 
@@ -87,7 +89,7 @@ The real two-profile full-screen visual acceptance check remains pending; see th
 
 ## Daily use
 
-Settings is in the manager sidebar. General, Notifications and Privacy share that window; Command-comma and the menu-bar Settings action open the same page. Opening Profile Deck presents its manager window, with menu-bar access retained.
+Settings is a tab in the manager. General, Notifications and Privacy share that window; Command-comma and the menu-bar Settings action open the same page. Opening Profile Deck presents its manager window, with menu-bar access retained.
 
 Open Profile Deck at login is enabled by default on a new installation. The Startup section shows the actual macOS status and a Login Items link when approval is needed. Existing preferences are preserved during updates, and disabling startup remains respected on subsequent launches. Native profile startup is a separate opt-in below it.
 

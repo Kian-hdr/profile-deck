@@ -66,6 +66,41 @@ final class MCPAuthorizationServiceTests: XCTestCase {
         XCTAssertEqual(MCPAuthorizationService.userLayer(response, profile: profile)?["config"]["mcp_oauth_credentials_store"].string, "auto")
     }
 
+    func testAutomaticOAuthStoreUsesVersionedEvidenceBeforeExistingCredentials() {
+        let profile = Profile(name: "Fixture", homePath: "/fixture/oauth", dataPath: "/fixture/data")
+        let remote: JSONValue = .object(["url": .string("https://example.com/mcp")])
+        let unsigned = MCPServerAuthorization(name: "direct", authStatus: "notLoggedIn", toolCount: 0, pluginID: nil)
+        let authorized = MCPServerAuthorization(name: "direct", authStatus: "oAuth", toolCount: 3, pluginID: nil)
+        let challenge = MCPServerAuthorization(name: "direct", authStatus: "notLoggedIn", toolCount: 0,
+                                               pluginID: nil, discoveryFailed: true)
+        let failed = MCPServerAuthorization(name: "direct", authStatus: "unsupported", toolCount: 0,
+                                            pluginID: nil, discoveryFailed: true)
+        let hosted = MCPServerAuthorization(name: "direct", authStatus: "notLoggedIn", toolCount: 3,
+                                            pluginID: "gmail@catalog")
+        func config(_ servers: [String: JSONValue], userStore: String? = nil, effectiveStore: String? = nil) -> JSONValue {
+            let user: JSONValue = userStore.map { .object(["mcp_oauth_credentials_store": .string($0)]) } ?? .object([:])
+            var effective = ["mcp_servers": JSONValue.object(servers)]
+            if let effectiveStore { effective["mcp_oauth_credentials_store"] = .string(effectiveStore) }
+            return .object(["config": .object(effective), "layers": .array([
+                .object(["name": .object(["type": .string("user"), "file": .string("/fixture/oauth/config.toml")]),
+                         "config": user, "version": .string("checked-version")])
+            ])])
+        }
+        func version(_ response: JSONValue, _ statuses: [MCPServerAuthorization]) -> String? {
+            MCPAuthorizationService.automaticStorageVersion(response, profile: profile, servers: statuses)
+        }
+        XCTAssertEqual(version(config(["direct": remote]), [unsigned, hosted]), "checked-version")
+        XCTAssertEqual(version(config(["direct": remote], effectiveStore: "auto"), [challenge]), "checked-version")
+        XCTAssertNil(version(config(["direct": remote]), [authorized]))
+        XCTAssertNil(version(config(["direct": remote]), [failed]))
+        XCTAssertNil(version(config(["direct": remote]), [hosted]))
+        XCTAssertNil(version(config(["direct": remote, "unknown": remote]), [unsigned]))
+        XCTAssertNil(version(config(["direct": .object(["url": .string("https://example.com/mcp"), "enabled": .bool(false)])]), [unsigned]))
+        XCTAssertNil(version(config(["direct": remote], userStore: "auto"), [unsigned]))
+        XCTAssertNil(version(config(["direct": remote], effectiveStore: "keyring"), [unsigned]))
+        XCTAssertNil(version(config(["direct": remote], effectiveStore: "file"), [unsigned]))
+    }
+
     func testOAuthCredentialEvidenceRequiresOwnerOnlyRegularFile() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("ProfileDeckMCPCredentials-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)

@@ -3,7 +3,7 @@ import Foundation
 
 struct WindowAccessibilityError: LocalizedError, Sendable {
     var errorDescription: String? {
-        "The account is running, but Profile Deck cannot identify its selected window without Accessibility access. Open Accessibility Settings and enable Profile Deck, then select the account again. If it is already enabled, quit and reopen Profile Deck to recheck access."
+        "The account is running, but Profile Deck cannot verify its selected window without Accessibility access. Open Accessibility Settings and enable Profile Deck, then select the account again. If it is already enabled, quit and reopen Profile Deck to recheck access."
     }
 }
 
@@ -86,6 +86,10 @@ actor NativeWindowFocus {
         let ids = entries.compactMap { entry -> CGWindowID? in
             guard (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
                   (entry[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 else { return nil }
+            // Electron can publish thin layer-zero surfaces for the menu strip.
+            if let bounds = entry[kCGWindowBounds as String] as? NSDictionary,
+               let frame = CGRect(dictionaryRepresentation: bounds),
+               min(frame.width, frame.height) < 64 { return nil }
             return (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value
         }
         return WindowFocusTarget(windowID: ids.count == 1 ? ids[0] : nil, fullScreen: false,

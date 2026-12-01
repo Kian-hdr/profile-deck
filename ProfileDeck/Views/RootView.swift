@@ -77,6 +77,10 @@ struct RootView: View {
                     .focusable()
                     .focused($listFocused)
                     .focusEffectDisabled()
+                    .defaultFocus($listFocused, true)
+                    .onChange(of: model.selectedProfileID, initial: true) { _, id in
+                        if let id { selectedProfileID = id }
+                    }
                     .onKeyPress(.upArrow) { selectAdjacent(-1) }
                     .onKeyPress(.downArrow) { selectAdjacent(1) }
                     .onKeyPress(.return) {
@@ -123,10 +127,7 @@ struct RootView: View {
         ForEach(profiles) { profile in
             profileRow(profile)
                 .id(profile.id)
-                .listRowBackground(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(selectedProfileID == profile.id ? ProfileHighlight.fill : .clear)
-                )
+                .modifier(ProfileRowHighlight(selected: selectedProfileID == profile.id))
                 .contextMenu {
                     Button("Remove Registration…", role: .destructive) {
                         removingProfile = profile
@@ -139,46 +140,55 @@ struct RootView: View {
         let snapshot = model.deck.usage.first { $0.profileID == profile.id }
         let running = model.runtime[profile.id]?.state == .open
         let opening = model.opening.contains(profile.id)
+        let actionTitle = running ? "Switch To" : "Open"
+        let secondaryWidth: CGFloat = 62
+        let launchWidth: CGFloat = 104
+        let actionSpacing: CGFloat = 6
+        let actionsWidth = 2 * secondaryWidth + launchWidth + 2 * actionSpacing
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: "line.3.horizontal")
                     .foregroundStyle(.tertiary)
                     .help("Drag to reorder")
                     .accessibilityHidden(true)
-                HStack {
-                    ProfileGlyph(profile: profile)
-                        .font(.title2)
-                    VStack(alignment: .leading) {
-                        Text(profile.name).font(.headline).lineLimit(1)
-                        Text(status(for: profile)).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
+                ProfileGlyph(profile: profile)
+                    .font(.title2)
+                VStack(alignment: .leading) {
+                    Text(profile.name).font(.headline).lineLimit(1)
+                    Text(status(for: profile)).font(.caption).foregroundStyle(.secondary)
                 }
-                .contentShape(Rectangle())
-                .simultaneousGesture(TapGesture(count: 2).onEnded {
-                    if !opening { activate(profile) }
-                })
-                .accessibilityHint("Double-click to open this profile")
-
-                HStack(spacing: 6) {
-                    rowAction("Edit \(profile.name)", symbol: "pencil") { editingProfile = profile }
-                    rowAction("Quit \(profile.name)", symbol: "power") { quittingProfile = profile }
-                        .disabled(!running)
-                    rowAction(running ? "Switch to \(profile.name)" : "Open \(profile.name)",
-                              symbol: "arrow.up.right") { activate(profile) }
-                        .disabled(opening)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
+                Spacer(minLength: actionsWidth + 8)
             }
+            .frame(minHeight: 30)
             ManagerUsageView(profile: profile, snapshot: snapshot)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 6)
         .contentShape(Rectangle())
+        .gesture(TapGesture(count: 2).onEnded {
+            if !opening { activate(profile) }
+        })
         .simultaneousGesture(TapGesture().onEnded {
             selectedProfileID = profile.id
             listFocused = true
         })
+        .help("Double-click to \(running ? "switch to" : "open") \(profile.name)")
+        .accessibilityHint("Double-click to open this profile")
+        .accessibilityAction(named: Text(actionTitle)) {
+            if !opening { activate(profile) }
+        }
+        .overlay(alignment: .topTrailing) {
+            HStack(spacing: actionSpacing) {
+                rowAction("Edit", profile: profile, symbol: "pencil", width: secondaryWidth) { editingProfile = profile }
+                rowAction("Quit", profile: profile, symbol: "power", width: secondaryWidth) { quittingProfile = profile }
+                    .disabled(!running)
+                rowAction(actionTitle, profile: profile, symbol: "arrow.up.right", width: launchWidth) { activate(profile) }
+                    .disabled(opening)
+            }
+            .padding(.top, 9)
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+        }
         .accessibilityAddTraits(selectedProfileID == profile.id ? .isSelected : [])
     }
 
@@ -193,19 +203,21 @@ struct RootView: View {
         return .handled
     }
 
-    private func rowAction(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+    private func rowAction(_ title: String, profile: Profile, symbol: String, width: CGFloat,
+                           action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .frame(width: 17, height: 15)
+            Label(title, systemImage: symbol)
+                .labelStyle(.titleAndIcon)
+                .frame(minWidth: 0, maxWidth: .infinity)
         }
-        .help(title)
-        .accessibilityLabel(title)
+        .frame(width: width)
+        .help("\(title) \(profile.name)")
+        .accessibilityLabel("\(title) \(profile.name)")
     }
 
     private func activate(_ profile: Profile) {
         selectedProfileID = profile.id
-        model.selectedProfileID = profile.id
-        model.open(profile)
+        model.activateProfile(profile)
     }
 
     private func reorder(_ source: IndexSet, _ destination: Int) {
@@ -229,5 +241,21 @@ struct RootView: View {
     private func confirmation(_ profile: Binding<Profile?>) -> Binding<Bool> {
         Binding(get: { profile.wrappedValue != nil },
                 set: { if !$0 { profile.wrappedValue = nil } })
+    }
+}
+
+private struct ProfileRowHighlight: ViewModifier {
+    let selected: Bool
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { hovering = $0 }
+            .background {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(selected || hovering ? ProfileHighlight.fill : .clear)
+                    .padding(.horizontal, -6)
+                    .allowsHitTesting(false)
+            }
     }
 }

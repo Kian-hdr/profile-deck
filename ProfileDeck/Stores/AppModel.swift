@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Observation
+import OSLog
 
 @MainActor @Observable final class AppModel {
     var deck = PersistedDeck()
@@ -44,9 +45,11 @@ import Observation
     @ObservationIgnored private var capabilityChecks: [UUID: (next: Date, failures: Int)] = [:]
     @ObservationIgnored private var capabilitySourceVersion: String?
     @ObservationIgnored private var refreshingRuntime = false
+    @ObservationIgnored private var completedStartupDiscovery = false
     @ObservationIgnored private var monitor: Task<Void,Never>?
     @ObservationIgnored private var runtimeMonitor: Task<Void,Never>?
     @ObservationIgnored private var runtimeRecheck: Task<Void,Never>?
+    @ObservationIgnored private var runtimeMaintenance: Task<Void,Never>?
     @ObservationIgnored private var nativeLifecycleObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var startup: Task<Void,Never>?
     @ObservationIgnored private var bootstrapTask: Task<Void,Never>?
@@ -109,24 +112,25 @@ import Observation
         }
         if let bridge = Bundle.main.resourceURL?.appendingPathComponent("ProfileDeckThreadBridge"),
            FileManager.default.isExecutableFile(atPath: bridge.path) {
-            for profile in deck.profiles where profile.localThreadLinksEnabled == true && profile.localThreadBridgePath != bridge.path {
-                pendingLocalThreadLinkIDs.insert(profile.id)
-            }
+            pendingLocalThreadLinkIDs = Set(deck.profiles.filter { $0.localThreadLinksEnabled == true }.map(\.id))
         }
-        startRuntimeMonitoring()
         startCapabilityMonitoring()
         let newInstall = isNewInstallation
         startup = Task { [weak self] in
             guard let self else { return }
-            await initializeLoginItem(isNewInstallation: newInstall)
-            persist()
             restorePendingNativeSettings()
             await refreshRuntime()
             guard !Task.isCancelled else { return }
+            startRuntimeMonitoring()
+            let openCount = runtime.values.filter { $0.state == .open }.count
+            Logger(subsystem: "space.exlumina.profiledeck", category: "Runtime")
+                .info("Startup found \(openCount, privacy: .public) running profiles out of \(self.deck.profiles.count, privacy: .public) registered")
             for profile in deck.profiles where profile.startAtLogin && runtime[profile.id]?.state == .closed {
                 open(profile, userInitiated: false)
             }
             queueCapabilities()
+            await initializeLoginItem(isNewInstallation: newInstall)
+            persist()
             await refresh()
         }
         startUsageMonitoring()
@@ -214,7 +218,9 @@ import Observation
             let processState = runtime[profile.id]?.state
             // Short-lived account readers never observe or resume native tasks.
             if usageChecks[profile.id].map({ $0.next <= Date() }) ?? true {
-                let value = await native.usage(profile: profile)
+                let billingName = automaticBillingName(for: profile)
+                let reservedIDs = Set(deck.profiles.compactMap(\.billingSourceID))
+                let value = await native.usage(profile: profile, billingMatchName: billingName, reservedBillingIDs: reservedIDs)
                 guard !Task.isCancelled, !isPreparingToQuit else { return }
                 // A profile can be edited or unregistered while the read is suspended.
                 guard let profileIndex = deck.profiles.firstIndex(where: { $0.id == profile.id }),
@@ -222,7 +228,10 @@ import Observation
                       deck.profiles[profileIndex].canonicalData == profile.canonicalData,
                       deck.profiles[profileIndex].appPath == profile.appPath,
                       deck.profiles[profileIndex].billingSourceID == profile.billingSourceID,
-                      deck.profiles[profileIndex].authMode == profile.authMode else { continue }
+                      deck.profiles[profileIndex].authMode == profile.authMode,
+                      value.resolvedBillingSourceID == nil || profile.billingSourceID != nil ||
+                          (automaticBillingName(for: deck.profiles[profileIndex]) == billingName &&
+                           Set(deck.profiles.compactMap(\.billingSourceID)) == reservedIDs) else { continue }
                 let failures = value.error == nil ? 0 : min(4, (usageChecks[profile.id]?.failures ?? 0) + 1)
                 let retryDelay = min(900, 60 * pow(2, Double(failures)))
                 // Closed accounts can be read through the short-lived account helper.
@@ -237,10 +246,9 @@ import Observation
                 if let index = deck.usage.firstIndex(where: { $0.profileID == profile.id }) {
                     // Keep the last successful reading dated when offline, never relabel it as fresh.
                     let previous = deck.usage[index]
-                    if value.error != nil, value.windows.isEmpty, value.apiSpend == nil,
-                       (profile.hasLinkedAPIBilling || (value.observedAuthMode == previous.observedAuthMode &&
-                       value.accountLabel == previous.accountLabel)),
-                       previous.apiSpend?.sourceID == profile.billingSourceID {
+                    let sameSource = previous.apiSpend.map { $0.sourceID == value.resolvedBillingSourceID }
+                        ?? (value.observedAuthMode == previous.observedAuthMode && value.accountLabel == previous.accountLabel)
+                    if value.error != nil, value.windows.isEmpty, value.apiSpend == nil, sameSource {
                         var cached = previous; cached.error = value.error
                         deck.usage[index] = cached
                     } else { deck.usage[index] = value }
@@ -258,7 +266,7 @@ import Observation
             snapshot.capabilities[index] = Capability(id: "usage",
                 available: value.isFresh() || (value.apiSpend != nil && value.error == nil),
                 detail: value.error ?? (value.apiSpend != nil
-                    ? "Organization costs from the selected Prompt Balance cache."
+                    ? "Organization costs from the matching Prompt Balance account."
                     : "Account quota read from OpenAI."))
         }
         guard runtime[snapshot.profileID]?.hasSameDisplayState(as: snapshot) != true else { return }
@@ -269,21 +277,18 @@ import Observation
     func refreshRuntime() async {
         guard !isDemo, !refreshingRuntime, !isPreparingToQuit else { return }
         refreshingRuntime = true
-        defer { refreshingRuntime = false }
+        let profiles = deck.profiles
+        let snapshots = await native.inspect(profiles: profiles)
+        refreshingRuntime = false
+        guard !Task.isCancelled, !isPreparingToQuit else { return }
         var needsCapabilities = false
-        for profile in deck.profiles {
-            guard !Task.isCancelled else { return }
-            let snapshot = await native.inspect(profile: profile)
-            guard !Task.isCancelled, !isPreparingToQuit else { return }
+        for (profile, snapshot) in zip(profiles, snapshots) {
             guard let current = deck.profiles.first(where: { $0.id == profile.id }),
                   current.canonicalHome == profile.canonicalHome,
                   current.canonicalData == profile.canonicalData,
                   current.appPath == profile.appPath else { continue }
             let previousState = runtime[profile.id]?.state
             publishRuntime(snapshot)
-            if snapshot.state == .closed && pendingNativeMenuBarIconIDs.contains(profile.id) {
-                await applyNativeMenuBarIconPreference(for: current)
-            }
             if snapshot.state == .closed && previousState != .closed {
                 attemptedLocalThreadLinks.remove(profile.id)
                 capabilityChecks[profile.id] = nil
@@ -292,14 +297,36 @@ import Observation
                 }
                 needsCapabilities = true
             }
-            if snapshot.state == .closed && pendingLocalThreadLinkIDs.contains(profile.id) && !attemptedLocalThreadLinks.contains(profile.id) {
-                await applyLocalThreadLinks(for: current)
-            }
         }
+        scheduleRuntimeMaintenance()
         if needsCapabilities { queueCapabilities() }
     }
+
+    private func scheduleRuntimeMaintenance() {
+        guard runtimeMaintenance == nil else { return }
+        let ready = deck.profiles.filter { profile in
+            runtime[profile.id]?.state == .closed && (pendingNativeMenuBarIconIDs.contains(profile.id) ||
+                pendingLocalThreadLinkIDs.contains(profile.id) && !attemptedLocalThreadLinks.contains(profile.id))
+        }
+        guard !ready.isEmpty else { return }
+        runtimeMaintenance = Task { [weak self] in
+            guard let self else { return }
+            defer { runtimeMaintenance = nil }
+            for profile in ready {
+                guard !Task.isCancelled, !isPreparingToQuit else { return }
+                if pendingNativeMenuBarIconIDs.contains(profile.id) {
+                    await applyNativeMenuBarIconPreference(for: profile)
+                }
+                if pendingLocalThreadLinkIDs.contains(profile.id), !attemptedLocalThreadLinks.contains(profile.id) {
+                    await applyLocalThreadLinks(for: profile)
+                }
+            }
+        }
+    }
+
     func startRuntimeMonitoring() {
         guard !isPreparingToQuit, nativeLifecycleObservers.isEmpty else { return }
+        completedStartupDiscovery = true
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             nativeLifecycleObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] event in
@@ -316,7 +343,8 @@ import Observation
             }
         }
     }
-    private func scheduleRuntimeRecheck() {
+    func scheduleRuntimeRecheck() {
+        guard completedStartupDiscovery, !isPreparingToQuit else { return }
         runtimeRecheck?.cancel()
         runtimeRecheck = Task { [weak self] in
             for delay in [0, 250, 1_000, 3_000] {
@@ -332,21 +360,21 @@ import Observation
         usageChecks.removeAll()
         await refresh()
     }
-    func billingSources() async throws -> [BillingSource] {
-        guard !isDemo else { return [] }
-        return try await PromptBalanceUsage().sources()
+    private func automaticBillingName(for profile: Profile) -> String? {
+        guard profile.billingSourceID == nil, !deck.profiles.contains(where: {
+            $0.id != profile.id && $0.name.caseInsensitiveCompare(profile.name) == .orderedSame
+        }) else { return nil }
+        return profile.name
     }
-    func setBillingSource(_ sourceID: String?, for profileID: UUID) {
-        guard let index = deck.profiles.firstIndex(where: { $0.id == profileID }) else { return }
-        deck.profiles[index].billingSourceID = sourceID
-        deck.usage.removeAll { $0.profileID == profileID }
-        usageChecks[profileID] = nil
-        persist()
-        Task {
-            while refreshing { do { try await Task.sleep(for: .milliseconds(100)) } catch { return } }
-            await refresh()
+
+    private func invalidateAutomaticBilling(matching names: [String]) {
+        for profile in deck.profiles where profile.billingSourceID == nil &&
+            names.contains(where: { $0.caseInsensitiveCompare(profile.name) == .orderedSame }) {
+            deck.usage.removeAll { $0.profileID == profile.id && $0.apiSpend != nil }
+            usageChecks[profile.id] = nil
         }
     }
+
     func refreshIntegrations() async {
         guard !isDemo else { return }
         let found = await integrations.inventory(profiles: deck.profiles, world: deck.world)
@@ -365,7 +393,7 @@ import Observation
     }
     func stopMonitoring() {
         monitor?.cancel(); startup?.cancel(); runtimeMonitor?.cancel(); runtimeRecheck?.cancel()
-        capabilityTimer?.cancel(); capabilityTask?.cancel()
+        capabilityTimer?.cancel(); capabilityTask?.cancel(); runtimeMaintenance?.cancel()
         monitor=nil; startup=nil; runtimeMonitor=nil; runtimeRecheck=nil; capabilityTimer=nil
         for observer in nativeLifecycleObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         nativeLifecycleObservers.removeAll()
@@ -390,6 +418,7 @@ import Observation
         isPreparingToQuit = false
         guard registryLoaded, canSave, !isDemo else { return }
         startRuntimeMonitoring()
+        scheduleRuntimeRecheck()
         startUsageMonitoring()
         startCapabilityMonitoring()
     }
@@ -408,7 +437,7 @@ import Observation
         guard !opening.contains(profile.id) else { return }; opening.insert(profile.id)
         Task { defer { opening.remove(profile.id) }
             do {
-                if profile.createdByDeck, (await native.inspect(profile: profile)).state != .open {
+                if profile.createdByDeck, (await native.inspect(profile: profile)).state == .closed {
                     try await Self.prepareOwnedDirectories(profile)
                     if let bootstrap = try await shared.prepareNewProfileSources(profile: profile, world: deck.world) {
                         deck.transactions.append(bootstrap); persist()
@@ -429,6 +458,9 @@ import Observation
                 if let index = deck.profiles.firstIndex(where: { $0.id == profile.id }) { deck.profiles[index].lastFocused = Date(); persist() }
                 selectedProfileID = profile.id
                 record("Profiles", "Opened selected profile.")
+            } catch is WindowAccessibilityError {
+                runtime[profile.id] = await native.inspect(profile: profile)
+                selectedProfileID = profile.id
             } catch is CancellationError {
                 // A newer tab selection owns focus. Do not surface an obsolete
                 // failure or reopen the manager over that destination.
@@ -440,18 +472,15 @@ import Observation
             }
         }
     }
-    func activateFloatingTab(_ profile: Profile) {
+    func activateProfile(_ profile: Profile) {
         guard !isPreparingToQuit else { return }
         guard storageAvailable, !isDemo else { return }
         guard !opening.contains(profile.id) else { return }
         selectedProfileID = profile.id
         guard let current = deck.profiles.first(where: { $0.id == profile.id }) else { return }
         let state = runtime[profile.id]?.state
-        if state == .closed || state == nil {
-            open(current)
-            return
-        }
-        guard state == .open else { return }
+        guard state != .launching else { return }
+        guard state == .open else { open(current); return }
         Task {
             do {
                 // focus() verifies the exact process itself. A separate preflight
@@ -462,8 +491,7 @@ import Observation
                 // A newer tab selection owns focus.
             } catch is WindowAccessibilityError {
                 // The exact window cannot be identified, but the verified process
-                // activation has already been requested. Keep the tab interaction
-                // quiet; the manager exposes the explicit permission recovery.
+                // activation has already been confirmed.
                 runtime[current.id] = await native.inspect(profile: current)
                 record("Profiles", "Selected a running profile; exact window arrival remains unavailable without Accessibility.")
             } catch {
@@ -518,6 +546,7 @@ import Observation
         // Registration must finish independently of provider setup and quota reads.
         // Opening owns preparation and reports any failure against this saved profile.
         deck.profiles.append(profile)
+        invalidateAutomaticBilling(matching: [profile.name])
         selectedProfileID = profile.id
         section = .profiles
         search = ""
@@ -546,6 +575,7 @@ import Observation
             profile.manualOrder = proposed.count; proposed.append(profile)
         }
         deck.profiles = proposed; deck.world = world
+        invalidateAutomaticBilling(matching: profiles.map(\.name))
         if deck.world.memoryOwnerID == nil { deck.world.memoryOwnerID = proposed.first(where: { $0.canonicalHome == URL(fileURLWithPath: world.sourceHome).resolvingSymlinksInPath().path })?.id }
         deck.onboardingComplete = true; selectedProfileID = proposed.first?.id; persist(); queueCapabilities()
     }
@@ -564,6 +594,9 @@ import Observation
                     usageChecks[profile.id] = nil; runtime[profile.id] = nil; sharing[profile.id] = nil
                 }
                 deck.profiles[i] = updated
+                if previous.name.caseInsensitiveCompare(updated.name) != .orderedSame {
+                    invalidateAutomaticBilling(matching: [previous.name, updated.name])
+                }
                 persist()
                 if previous.automaticallySharesResources != updated.automaticallySharesResources {
                     capabilityChecks[profile.id] = nil
@@ -612,6 +645,7 @@ import Observation
         guard deck.world.memoryOwnerID != profile.id else { errorMessage = "This profile owns shared memory generation. Keep it registered until an explicit memory-owner handover is supported."; return }
         beginUpdateWork(); defer { endUpdateWork() }
         deck.profiles.removeAll { $0.id == profile.id }; runtime[profile.id] = nil; sharing[profile.id] = nil
+        invalidateAutomaticBilling(matching: [profile.name])
         pendingNativeMenuBarIconIDs.remove(profile.id)
         deck.usage.removeAll { $0.profileID == profile.id }; deck.tasks.removeAll { $0.profileID == profile.id }
         deck.integrations.removeAll { $0.profileID == profile.id }; if selectedProfileID == profile.id { selectedProfileID = deck.profiles.first?.id }
@@ -700,21 +734,40 @@ import Observation
         attemptedLocalThreadLinks.insert(profile.id)
         beginUpdateWork(); defer { endUpdateWork() }
         do {
-            let tx = try await shared.applyIntegrationEdit(profile: current, edits: [
-                "mcp_servers.profile_deck_threads": .object([
-                    "command": .string(executable.path),
-                    "enabled": .bool(true)
-                ])
-            ], title: "Enable local Codex thread links")
-            deck.transactions.append(tx)
-            if tx.state == .applied, let index = deck.profiles.firstIndex(where: { $0.id == profile.id }) {
+            let key = "profile_deck_threads"
+            let config = try await shared.readConfiguration(current)
+            let configured = config.values["mcp_servers"]?.object?[key]?.object
+            var desired = configured ?? [:]
+            if let configured {
+                guard configured["enabled"]?.bool != false,
+                      let command = configured["command"]?.string,
+                      command == executable.path || command == current.localThreadBridgePath else {
+                    // Respect an explicitly disabled server or a custom transport.
+                    pendingLocalThreadLinkIDs.remove(current.id)
+                    return
+                }
+            }
+            var installed = configured?["command"]?.string == executable.path
+            if !installed {
+                desired["command"] = .string(executable.path)
+                let tx = try await shared.applyIntegrationEdit(profile: current, edits: [
+                    "mcp_servers.\(key)": .object(desired)
+                ], title: "Enable local Codex thread links", expectedVersion: config.version)
+                if tx.state == .pending { attemptedLocalThreadLinks.remove(profile.id); return }
+                deck.transactions.append(tx)
+                installed = tx.state == .applied
+            }
+            if installed, let index = deck.profiles.firstIndex(where: { $0.id == profile.id }) {
                 deck.profiles[index].localThreadBridgePath = executable.path
                 pendingLocalThreadLinkIDs.remove(profile.id)
             }
             persist()
-            if tx.state == .failed { errorMessage = tx.detail }
-            await refreshIntegrations()
-        } catch { report(error) }
+        } catch is CancellationError {
+            // Retry after startup or the next normal client close.
+        } catch {
+            Logger(subsystem: "space.exlumina.profiledeck", category: "ThreadBridge")
+                .error("Thread bridge verification failed for a registered profile")
+        }
     }
     func openMCPBrowser(profileID: UUID?, copiedLink: Bool = false) {
         guard allowLiveOperation() else { return }
@@ -837,6 +890,7 @@ import Observation
         // Import creates registrations only. User explicitly prepares/opens each profile later.
         let imported = proposed.filter { candidate in !deck.profiles.contains(where: { $0.id == candidate.id }) }
         deck.profiles=proposed
+        invalidateAutomaticBilling(matching: imported.map(\.name))
         for entry in config.integrations where !deck.integrations.contains(where:{$0.id==entry.id && $0.profileID==nil}) { deck.integrations.append(IntegrationStatus(id:entry.id,name:entry.name,kind:entry.kind,version:entry.version,desiredEnabled:entry.enabled,detail:"Imported desired selection; setup and authorization not applied.")) }
         for p in imported { deck.transactions.append(ConfigurationTransaction(profileID:p.id,title:"Prepare imported profile",detail:"Shared sources must be prepared before first open.")) }
         persist()

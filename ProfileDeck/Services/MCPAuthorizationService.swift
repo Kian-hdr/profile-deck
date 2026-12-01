@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 struct MCPServerAuthorization: Identifiable, Sendable {
     var id: String { name }
@@ -55,6 +56,7 @@ enum MCPAuthorizationError: LocalizedError, Equatable {
 /// One short-lived app-server per selected profile. It uses the same isolated
 /// CODEX_HOME as that profile and never calls plugin installation or token APIs.
 actor MCPAuthorizationService {
+    private static let storeKey = "mcp_oauth_credentials_store"
     private let rpc: ProviderRPC
     private let profile: Profile
 
@@ -63,39 +65,72 @@ actor MCPAuthorizationService {
         rpc = ProviderRPC(profile: profile, purpose: .mcpOAuth)
     }
 
+    func configurationResponse() async throws -> JSONValue {
+        try await rpc.call(method: "config/read", params: .object(["includeLayers": .bool(true)]))
+    }
+
     func configurationValues() async throws -> [String: JSONValue] {
-        let response = try await rpc.call(method: "config/read", params: .object(["includeLayers": .bool(true)]))
-        return Self.userLayer(response, profile: profile)?["config"].object ?? [:]
+        Self.userLayer(try await configurationResponse(), profile: profile)?["config"].object ?? [:]
     }
 
-    func storageMode() async throws -> String {
-        try await configurationValues()["mcp_oauth_credentials_store"]?.string ?? "auto"
+    /// Change the default store only when every eligible configured endpoint has
+    /// known authorization state and no detected MCP OAuth session needs it.
+    /// Hosted plugins alone do not justify changing a profile's local store.
+    static func automaticStorageVersion(_ response: JSONValue, profile: Profile,
+                                        servers: [MCPServerAuthorization]) -> String? {
+        guard let version = unconfiguredStoreVersion(response, profile: profile),
+              servers.allSatisfy({ ["notLoggedIn", "bearerToken", "unsupported"].contains($0.authStatus) }) else { return nil }
+        // A disabled or unavailable HTTP server can still have a saved login.
+        let httpServers = (response["config"]["mcp_servers"].object ?? [:]).filter { $0.value["url"].string != nil }
+        guard !httpServers.isEmpty, httpServers.allSatisfy({ name, config in
+            let direct = servers.filter { $0.name == name && $0.pluginID == nil }
+            guard config["enabled"].bool != false, direct.count == 1, let status = direct.first else { return false }
+            // An OAuth challenge can prevent tool discovery and still give a
+            // definitive signed-out status. Unsupported with a failure is ambiguous.
+            return !status.discoveryFailed || status.authStatus == "notLoggedIn"
+        }), httpServers.contains(where: { name, config in
+            guard config["auth"].string != "chatgpt",
+                  let url = config["url"].string.flatMap(URLComponents.init(string:)),
+                  url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
+                  url.user == nil, url.password == nil else { return false }
+            return servers.contains { $0.name == name && $0.pluginID == nil && $0.authStatus == "notLoggedIn" }
+        }) else { return nil }
+        return version
     }
 
-    static func prepareIsolatedStorage(profile: Profile) async throws {
-        guard await NativeAdapter().inspect(profile: profile).state == .closed else {
-            throw MCPAuthorizationError.profileMustClose
-        }
+    private static func unconfiguredStoreVersion(_ response: JSONValue, profile: Profile) -> String? {
+        let selectedMode = response["config"][storeKey]
+        guard response["config"].object != nil, selectedMode == .null || selectedMode == .string("auto"),
+              let layers = response["layers"].array,
+              layers.allSatisfy({ $0["config"].object != nil && $0["config"][storeKey] == .null }),
+              let version = userLayer(response, profile: profile)?["version"].string, !version.isEmpty else { return nil }
+        return version
+    }
+
+    static func prepareIsolatedStorage(profile: Profile, expectedVersion: String) async throws {
         let rpc = ProviderRPC(profile: profile, purpose: .configuration)
         do {
             let response = try await rpc.call(method: "config/read", params: .object(["includeLayers": .bool(true)]))
-            guard let layer = userLayer(response, profile: profile), let version = layer["version"].string else {
+            guard unconfiguredStoreVersion(response, profile: profile) == expectedVersion else {
                 throw MCPAuthorizationError.storageNotVerified
             }
-            if layer["config"]["mcp_oauth_credentials_store"].string != "file" {
-                _ = try await rpc.call(method: "config/batchWrite", params: .object([
-                    "expectedVersion": .string(version),
-                    "filePath": .string(URL(fileURLWithPath: profile.canonicalHome).appendingPathComponent("config.toml").path),
-                    "reloadUserConfig": .bool(false),
-                    "edits": .array([.object([
-                        "keyPath": .string("mcp_oauth_credentials_store"),
-                        "value": .string("file"),
-                        "mergeStrategy": .string("replace")
-                    ])])
-                ]))
+            guard await NativeAdapter().inspect(profile: profile).state == .closed else {
+                throw MCPAuthorizationError.profileMustClose
             }
+            try Task.checkCancellation()
+            _ = try await rpc.call(method: "config/batchWrite", params: .object([
+                "expectedVersion": .string(expectedVersion),
+                "filePath": .string(URL(fileURLWithPath: profile.canonicalHome).appendingPathComponent("config.toml").path),
+                "reloadUserConfig": .bool(false),
+                "edits": .array([.object([
+                    "keyPath": .string(storeKey),
+                    "value": .string("file"),
+                    "mergeStrategy": .string("replace")
+                ])])
+            ]))
             let checked = try await rpc.call(method: "config/read", params: .object(["includeLayers": .bool(true)]))
-            guard userLayer(checked, profile: profile)?["config"]["mcp_oauth_credentials_store"].string == "file" else {
+            guard userLayer(checked, profile: profile)?["config"][storeKey].string == "file",
+                  checked["config"][storeKey].string == "file" else {
                 throw MCPAuthorizationError.storageNotVerified
             }
             await rpc.close()
@@ -120,10 +155,13 @@ actor MCPAuthorizationService {
             if let cursor { params["cursor"] = .string(cursor) }
             let response = try await rpc.call(method: "mcpServerStatus/list", params: .object(params))
             guard let entries = response["data"].array else { throw MCPAuthorizationError.unsupportedResponse }
-            result += entries.compactMap(Self.decodeServer)
+            let decoded = entries.compactMap(Self.decodeServer)
+            guard decoded.count == entries.count else { throw MCPAuthorizationError.unsupportedResponse }
+            result += decoded
             cursor = response["nextCursor"].string
             if cursor == nil { break }
         }
+        guard cursor == nil else { throw MCPAuthorizationError.unsupportedResponse }
         return result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -170,6 +208,7 @@ actor MCPAuthorizationService {
         if (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil { return false }
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
               attributes[.type] as? FileAttributeType == .typeRegular,
+              (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
               let permissions = attributes[.posixPermissions] as? NSNumber else { return false }
         return permissions.intValue & 0o077 == 0
     }

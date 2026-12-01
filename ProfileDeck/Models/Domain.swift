@@ -177,6 +177,7 @@ struct UsageSnapshot: Codable, Sendable {
     // A separate, account-scoped entitlement. Nil means the service did not verify it.
     var resetCreditsAvailable: Int?
     var apiSpend: APISpendSnapshot?
+    var resolvedBillingSourceID: String?
     var displayWindows: [UsageWindow] {
         guard observedAuthMode != .apiKey, apiSpend == nil else { return [] }
         return windows.filter { $0.usedPercent.isFinite && (0...100).contains($0.usedPercent) }

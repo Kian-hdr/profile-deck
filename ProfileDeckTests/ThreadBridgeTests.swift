@@ -18,14 +18,31 @@ final class ThreadBridgeTests: XCTestCase {
             .write(to: app.appendingPathComponent("Contents/Info.plist"))
         let fake = app.appendingPathComponent("Contents/Resources/codex-cli/bin/codex")
         let id = "123e4567-e89b-12d3-a456-426614174000"
+        let duplicateID = "123e4567-e89b-12d3-a456-426614174001"
+        let unavailableID = "123e4567-e89b-12d3-a456-426614174002"
+        for (home, ids) in [(destination, [duplicateID]), (source, [duplicateID, id])] {
+            var index: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(home.appendingPathComponent("state_5.sqlite").path, &index), SQLITE_OK)
+            defer { sqlite3_close(index) }
+            XCTAssertEqual(sqlite3_exec(index, "CREATE TABLE threads (id TEXT PRIMARY KEY)", nil, nil, nil), SQLITE_OK)
+            for threadID in ids {
+                XCTAssertEqual(sqlite3_exec(index, "INSERT INTO threads VALUES ('\(threadID)')", nil, nil, nil), SQLITE_OK)
+            }
+        }
         let script = """
         #!/bin/sh
         while IFS= read -r message; do
           case "$message" in
             *thread*read*)
+              case "$message" in
+                *\(unavailableID)*)
+                  printf '%s\\n' '{"id":2,"error":{"code":-32603,"message":"private diagnostic"}}'
+                  continue ;;
+              esac
               if [ -f "$CODEX_HOME/source-marker" ]; then
                 printf '%s\\n' '{"id":2,"result":{"thread":{"id":"\(id)","turns":[{"items":[{"type":"userMessage","content":[{"type":"text","text":"Foreign user phrase"}]},{"type":"agentMessage","text":"Foreign assistant phrase","phase":"final_answer"},{"type":"reasoning","content":"hidden reasoning"},{"type":"commandExecution","aggregatedOutput":"secret tool output"}]}]}}}'
               else
+                touch "$CODEX_HOME/fallback-was-used"
                 printf '%s\\n' '{"id":2,"error":{"code":-32602,"message":"thread not found"}}'
               fi ;;
           esac
@@ -61,9 +78,16 @@ final class ThreadBridgeTests: XCTestCase {
         let calls: [[String: Any]] = [
             ["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": [:]],
             ["jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": [:]],
-            ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "read_local_thread", "arguments": ["url": "codex://threads/\(id)"]]],
-            ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "read_local_thread", "arguments": ["url": "https://chatgpt.com/c/private"]]]
-        ]
+        ] + [
+            (3, "[Source](<codex://threads/\(id.uppercased())>)"),
+            (4, "https://chatgpt.com/c/private"),
+            (5, "codex://threads/\(duplicateID)"),
+            (6, "`codex://threads/\(unavailableID)`")
+        ].map { (callID, url) in
+            ["jsonrpc": "2.0", "id": callID, "method": "tools/call",
+             "params": ["name": "read_local_thread", "arguments": ["url": url]]]
+        }
+
         for call in calls {
             var data = try JSONSerialization.data(withJSONObject: call)
             data.append(10)
@@ -82,7 +106,13 @@ final class ThreadBridgeTests: XCTestCase {
         XCTAssertTrue(text.contains("Foreign assistant phrase"))
         XCTAssertFalse(text.contains("hidden reasoning"))
         XCTAssertFalse(text.contains("secret tool output"))
-        let invalid = try XCTUnwrap(objects.compactMap { $0 }.first { $0["id"] as? Int == 4 }?["result"] as? [String: Any])
-        XCTAssertEqual(invalid["isError"] as? Bool, true)
+        XCTAssertFalse(files.fileExists(atPath: destination.appendingPathComponent("fallback-was-used").path))
+        for (callID, message) in [(4, "Use a codex://threads"), (5, "More than one registered profile"), (6, "reader is unavailable")] {
+            let failure = try XCTUnwrap(objects.compactMap { $0 }.first { $0["id"] as? Int == callID }?["result"] as? [String: Any])
+            XCTAssertEqual(failure["isError"] as? Bool, true)
+            let detail = try XCTUnwrap((failure["content"] as? [[String: Any]])?.first?["text"] as? String)
+            XCTAssertTrue(detail.contains(message), detail)
+            XCTAssertFalse(detail.contains("private diagnostic"))
+        }
     }
 }

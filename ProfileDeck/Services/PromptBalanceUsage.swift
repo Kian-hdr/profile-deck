@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 /// Reads organization spending already collected by Prompt Balance. Never owns
-/// credentials, refreshes that app, or infers which native profile paid the costs.
+/// credentials or refreshes that app.
 actor PromptBalanceUsage {
     private let databaseURL: URL
 
@@ -20,6 +20,12 @@ actor PromptBalanceUsage {
             }
             return result
         }
+    }
+
+    func sourceID(matching name: String, excluding reservedIDs: Set<String>) throws -> String? {
+        let matches = try sources().filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        guard matches.count == 1, let match = matches.first, !reservedIDs.contains(match.id) else { return nil }
+        return match.id
     }
 
     func read(sourceID: String, now: Date = Date()) throws -> APISpendSnapshot {
