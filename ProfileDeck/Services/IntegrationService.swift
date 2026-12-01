@@ -15,7 +15,8 @@ actor IntegrationService {
              try await NativeAdapter.validateClient(profile: profile)
              let runtime = try ProfileRuntimePaths.prepare(profile)
              let environment = ProcessRunner.profileEnvironment(home: runtime.home)
-             let result = try await ProcessRunner.run(executable: profile.appPath + "/Contents/Resources/codex", arguments: arguments, environment: environment, timeout: 45)
+             guard let executable = ProviderCLI.executableURL(in: profile.appPath) else { throw ProviderRPCError.unavailable }
+             let result = try await ProcessRunner.run(executable: executable.path, arguments: arguments, environment: environment, timeout: 45)
              guard result.exitCode == 0, !result.truncated else { throw DeckError.message("The provider integration command failed. Open the native client's integration settings for details.") }
              return result.stdout
          }) {

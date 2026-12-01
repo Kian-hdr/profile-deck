@@ -66,6 +66,16 @@ struct IntegrationsView: View {
                 Button("Connect MCP…") { connectingProfile = selectedProfile }
             }
             .disabled(selectedProfile == nil)
+            Button("Enable local Codex thread links in this profile") { model.enableLocalThreadLinks(profileID: profileID) }
+                .disabled(selectedProfile == nil || model.isDemo)
+            Button("Enable local Codex thread links in all profiles") { model.enableLocalThreadLinksForAll() }
+                .disabled(model.deck.profiles.isEmpty || model.isDemo)
+            if let selectedProfile {
+                Text(model.pendingLocalThreadLinkIDs.contains(selectedProfile.id) ? (model.runtime[selectedProfile.id]?.state == .closed ? "Setup pending or failed. Review the latest configuration transaction, or choose Enable again." : "Pending: close this profile normally. Profile Deck will install the tool before its next launch.") : selectedProfile.localThreadLinksEnabled == true ? "Local thread link reader configured for this profile. Start a new Codex task if its tools were loaded earlier." : "Local thread link reader is not enabled for this profile.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Text("New Codex tasks in enabled profiles can read codex://threads/ links from other registered local profiles. The tool transfers user and assistant text into the requesting task; tool output, reasoning and attachments are excluded.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let selectedProfile {
                 Text("Separate Chrome session for \(selectedProfile.name). Previously observed ChatGPT account: \(selectedProfile.observedAccount ?? "unverified"). For account-linked plugins, sign into that account before opening an MCP link.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

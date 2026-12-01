@@ -1,0 +1,88 @@
+import XCTest
+import SQLite3
+
+final class ThreadBridgeTests: XCTestCase {
+    func testDestinationMCPReadsForeignLocalThreadTextOnly() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("profile-deck-thread-bridge-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: root) }
+        let destination = root.appendingPathComponent("destination")
+        let source = root.appendingPathComponent("source")
+        let app = root.appendingPathComponent("FakeCodex.app")
+        for path in [destination, source, app.appendingPathComponent("Contents/MacOS"), app.appendingPathComponent("Contents/Resources/codex-cli/bin")] {
+            try files.createDirectory(at: path, withIntermediateDirectories: true)
+        }
+        try Data().write(to: source.appendingPathComponent("source-marker"))
+        let info: [String: Any] = ["CFBundleIdentifier": "com.openai.codex", "CFBundleExecutable": "FakeCodex", "CFBundlePackageType": "APPL"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let fake = app.appendingPathComponent("Contents/Resources/codex-cli/bin/codex")
+        let id = "123e4567-e89b-12d3-a456-426614174000"
+        let script = """
+        #!/bin/sh
+        while IFS= read -r message; do
+          case "$message" in
+            *thread*read*)
+              if [ -f "$CODEX_HOME/source-marker" ]; then
+                printf '%s\\n' '{"id":2,"result":{"thread":{"id":"\(id)","turns":[{"items":[{"type":"userMessage","content":[{"type":"text","text":"Foreign user phrase"}]},{"type":"agentMessage","text":"Foreign assistant phrase","phase":"final_answer"},{"type":"reasoning","content":"hidden reasoning"},{"type":"commandExecution","aggregatedOutput":"secret tool output"}]}]}}}'
+              else
+                printf '%s\\n' '{"id":2,"error":{"code":-32602,"message":"thread not found"}}'
+              fi ;;
+          esac
+        done
+        """
+        try script.write(to: fake, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+
+        let database = root.appendingPathComponent("deck.sqlite")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(database.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "CREATE TABLE deck_state (id INTEGER PRIMARY KEY, schema_version INTEGER, payload BLOB)", nil, nil, nil), SQLITE_OK)
+        let payload = try JSONSerialization.data(withJSONObject: ["profiles": [
+            ["name": "Destination", "homePath": destination.path, "appPath": app.path],
+            ["name": "Source", "homePath": source.path, "appPath": app.path]
+        ]])
+        let hex = payload.map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(sqlite3_exec(db, "INSERT INTO deck_state VALUES (1, 1, X'\(hex)')", nil, nil, nil), SQLITE_OK)
+
+        let bridge = try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("ProfileDeckThreadBridge"))
+        XCTAssertTrue(files.isExecutableFile(atPath: bridge.path))
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = bridge
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        var environment = ProcessInfo.processInfo.environment
+        environment["PROFILE_DECK_DATABASE"] = database.path
+        environment["CODEX_HOME"] = destination.path
+        process.environment = environment
+        try process.run()
+        let calls: [[String: Any]] = [
+            ["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": [:]],
+            ["jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": [:]],
+            ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "read_local_thread", "arguments": ["url": "codex://threads/\(id)"]]],
+            ["jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "read_local_thread", "arguments": ["url": "https://chatgpt.com/c/private"]]]
+        ]
+        for call in calls {
+            var data = try JSONSerialization.data(withJSONObject: call)
+            data.append(10)
+            try input.fileHandleForWriting.write(contentsOf: data)
+        }
+        try input.fileHandleForWriting.close()
+        let responses = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        let objects = try responses.split(separator: 10).map { try JSONSerialization.jsonObject(with: Data($0)) as? [String: Any] }
+        let result = try XCTUnwrap(objects.compactMap { $0 }.first { $0["id"] as? Int == 3 }?["result"] as? [String: Any])
+        XCTAssertNil(result["isError"])
+        let text = try XCTUnwrap((result["content"] as? [[String: Any]])?.first?["text"] as? String)
+        XCTAssertTrue(text.contains("Source profile: Source"))
+        XCTAssertTrue(text.contains("Foreign user phrase"))
+        XCTAssertTrue(text.contains("Foreign assistant phrase"))
+        XCTAssertFalse(text.contains("hidden reasoning"))
+        XCTAssertFalse(text.contains("secret tool output"))
+        let invalid = try XCTUnwrap(objects.compactMap { $0 }.first { $0["id"] as? Int == 4 }?["result"] as? [String: Any])
+        XCTAssertEqual(invalid["isError"] as? Bool, true)
+    }
+}

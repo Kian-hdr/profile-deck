@@ -176,7 +176,8 @@ private final class ProviderTransport: @unchecked Sendable {
         input = Pipe(); output = Pipe(); errors = Pipe()
         do {
             let runtime = try ProfileRuntimePaths.prepare(profile)
-            process = try OwnedHelperProcess(executable: URL(fileURLWithPath: profile.appPath).appendingPathComponent("Contents/Resources/codex").path,
+            guard let executable = ProviderCLI.executableURL(in: profile.appPath) else { throw ProviderRPCError.unavailable }
+            process = try OwnedHelperProcess(executable: executable.path,
                 arguments: ["app-server", "--stdio"], environment: ProcessRunner.profileEnvironment(home: runtime.home),
                 input: input, output: output, errors: errors)
         } catch { throw ProviderRPCError.unavailable }

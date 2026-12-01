@@ -7,7 +7,7 @@ import Observation
     var section: AppSection = .profiles
     var selectedProfileID: UUID? {
         didSet {
-            guard bootstrapped, !isLoading, selectedProfileID != oldValue else { return }
+            guard registryLoaded, !isLoading, selectedProfileID != oldValue else { return }
             deck.lastSelectedProfileID = selectedProfileID
             if activeUpdateOperations == 0 { persist() }
         }
@@ -19,6 +19,8 @@ import Observation
     var errorMessage: String? { didSet { errorOffersAccessibility = false } }
     var errorOffersAccessibility = false
     var runtime: [UUID:RuntimeSnapshot] = [:]
+    var pendingNativeMenuBarIconIDs: Set<UUID> = []
+    var pendingLocalThreadLinkIDs: Set<UUID> = []
     var sharing: [UUID:SharedInspection] = [:]
     var candidates: [Profile] = []
     var shortcutError: String?
@@ -32,15 +34,22 @@ import Observation
     @ObservationIgnored private let loginItemService: any LoginItemServicing
     @ObservationIgnored private var loginItemReady = false
     @ObservationIgnored private let native = NativeAdapter()
+    @ObservationIgnored private let nativeMenuBarIcons = NativeMenuBarIconPreference()
     @ObservationIgnored private let shared = SharingService()
     @ObservationIgnored private let integrations = IntegrationService()
     @ObservationIgnored private var monitor: Task<Void,Never>?
+    @ObservationIgnored private var runtimeMonitor: Task<Void,Never>?
+    @ObservationIgnored private var runtimeRecheck: Task<Void,Never>?
+    @ObservationIgnored private var nativeLifecycleObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var startup: Task<Void,Never>?
-    @ObservationIgnored private var bootstrapped = false
+    @ObservationIgnored private var bootstrapTask: Task<Void,Never>?
+    private(set) var registryLoaded = false
     @ObservationIgnored private var canSave = true
     @ObservationIgnored private var revision: UInt64 = 0
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var usageChecks: [UUID: (next: Date, failures: Int)] = [:]
+    @ObservationIgnored private var configuringLocalThreadLinks: Set<UUID> = []
+    @ObservationIgnored private var attemptedLocalThreadLinks: Set<UUID> = []
     private(set) var opening: Set<UUID> = []
     private var activeUpdateOperations = 0
     @ObservationIgnored private var deliveringNotifications: Set<String> = []
@@ -64,14 +73,24 @@ import Observation
         store = DeckStore(directory: base)
     }
     func bootstrap() async {
-        guard !bootstrapped else { return }; bootstrapped = true; isLoading = true
+        // App launch and the manager scene can arrive in either order.
+        if let bootstrapTask { await bootstrapTask.value; return }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.bootstrapOnce()
+        }
+        bootstrapTask = task
+        await task.value
+    }
+    private func bootstrapOnce() async {
+        isLoading = true
         defer { isLoading = false }
-        if isDemo { deck = DemoData.make(); deck.settings.launchAtLogin = false; selectedProfileID = deck.profiles.first?.id; for p in deck.profiles { runtime[p.id] = RuntimeSnapshot(profileID: p.id, state: .closed, appVersion: "Demo", detail: "Illustrative profile; no native account connected") }; return }
+        if isDemo { deck = DemoData.make(); deck.settings.launchAtLogin = false; selectedProfileID = deck.profiles.first?.id; for p in deck.profiles { runtime[p.id] = RuntimeSnapshot(profileID: p.id, state: .closed, appVersion: "Demo", detail: "Illustrative profile; no native account connected") }; registryLoaded = true; return }
         do { try acquireManagerStorage() }
         catch { report(error); return }
         guard canSave else { return }
         var isNewInstallation = true
-        do { if let saved = try await store.load() { deck = saved; isNewInstallation = false } }
+        do { if let saved = try await store.load() { deck = saved; isNewInstallation = false }; registryLoaded = true }
         catch { canSave = false; storageFailure = error.localizedDescription; report(error); return }
         await initializeLoginItem(isNewInstallation: isNewInstallation)
         candidates = await native.discoverKnownProfiles()
@@ -92,6 +111,25 @@ import Observation
             }
         }
         selectedProfileID = deck.profiles.first(where: { $0.id == deck.lastSelectedProfileID })?.id ?? deck.profiles.first?.id
+        // The owner requested cross-instance links for existing registrations.
+        // Running clients retain their current tools until they close normally.
+        for index in deck.profiles.indices where deck.profiles[index].localThreadLinksEnabled == nil {
+            deck.profiles[index].localThreadLinksEnabled = true
+        }
+        if let bridge = Bundle.main.resourceURL?.appendingPathComponent("ProfileDeckThreadBridge"),
+           FileManager.default.isExecutableFile(atPath: bridge.path) {
+            for profile in deck.profiles where profile.localThreadLinksEnabled == true && profile.localThreadBridgePath != bridge.path {
+                pendingLocalThreadLinkIDs.insert(profile.id)
+            }
+        }
+        persist()
+        for profile in deck.profiles {
+            if let desired = profile.nativeMenuBarIconVisible,
+               (try? NativeMenuBarIconPreference.storedVisibility(for: profile)) != desired {
+                pendingNativeMenuBarIconIDs.insert(profile.id)
+            }
+        }
+        startRuntimeMonitoring()
         await refresh()
         // Explicit opt-in starts native windows only. No model task is submitted.
         if deck.onboardingComplete {
@@ -164,6 +202,57 @@ import Observation
         processNotifications()
         persist()
     }
+    /// Process state is cheap to reconcile and should not wait for account usage reads.
+    func refreshRuntime() async {
+        guard !isDemo else { return }
+        for profile in deck.profiles {
+            guard !Task.isCancelled else { return }
+            let snapshot = await native.inspect(profile: profile)
+            guard let current = deck.profiles.first(where: { $0.id == profile.id }),
+                  current.canonicalHome == profile.canonicalHome,
+                  current.canonicalData == profile.canonicalData,
+                  current.appPath == profile.appPath else { continue }
+            let previousState = runtime[profile.id]?.state
+            runtime[profile.id] = snapshot
+            if snapshot.state == .closed && pendingNativeMenuBarIconIDs.contains(profile.id) {
+                await applyNativeMenuBarIconPreference(for: current)
+            }
+            if snapshot.state == .closed && previousState != .closed { attemptedLocalThreadLinks.remove(profile.id) }
+            if snapshot.state == .closed && pendingLocalThreadLinkIDs.contains(profile.id) && !attemptedLocalThreadLinks.contains(profile.id) {
+                await applyLocalThreadLinks(for: current)
+            }
+        }
+    }
+    func startRuntimeMonitoring() {
+        guard nativeLifecycleObservers.isEmpty else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            nativeLifecycleObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] event in
+                guard let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      app.bundleIdentifier == "com.openai.codex" else { return }
+                MainActor.assumeIsolated { self?.scheduleRuntimeRecheck() }
+            })
+        }
+        runtimeMonitor = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                guard let self else { return }
+                await self.refreshRuntime()
+            }
+        }
+    }
+    private func scheduleRuntimeRecheck() {
+        runtimeRecheck?.cancel()
+        runtimeRecheck = Task { [weak self] in
+            for delay in [0, 250, 1_000, 3_000] {
+                if delay > 0 {
+                    do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                }
+                guard !Task.isCancelled, let self else { return }
+                await self.refreshRuntime()
+            }
+        }
+    }
     func refreshAfterClockChange() async {
         usageChecks.removeAll()
         await refresh()
@@ -199,7 +288,12 @@ import Observation
         for profile in candidates { if Task.isCancelled { return results }; results[profile.id] = await shared.inspect(profile:profile,world:world) }
         return results
     }
-    func stopMonitoring() { monitor?.cancel(); startup?.cancel(); monitor=nil; startup=nil }
+    func stopMonitoring() {
+        monitor?.cancel(); startup?.cancel(); runtimeMonitor?.cancel(); runtimeRecheck?.cancel()
+        monitor=nil; startup=nil; runtimeMonitor=nil; runtimeRecheck=nil
+        for observer in nativeLifecycleObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        nativeLifecycleObservers.removeAll()
+    }
     func flushForExit() async throws {
         guard canSave, !isDemo, loginItemReady else { return }
         defer { managerLock = nil }
@@ -224,7 +318,16 @@ import Observation
                     guard transaction.safeToLaunch == true else { throw DeckError.message(transaction.detail) }
                 }
                 guard let current = deck.profiles.first(where: { $0.id == profile.id }), current.canonicalHome == profile.canonicalHome, current.canonicalData == profile.canonicalData else { throw DeckError.message("The profile changed while preparing it. Open the current profile again.") }
-                runtime[profile.id] = try await native.open(profile: current, userInitiated: userInitiated)
+                if current.nativeMenuBarIconVisible != nil {
+                    await applyNativeMenuBarIconPreference(for: current)
+                }
+                if current.localThreadLinksEnabled == true && current.localThreadBridgePath != Bundle.main.resourceURL?.appendingPathComponent("ProfileDeckThreadBridge").path {
+                    for _ in 0..<300 where configuringLocalThreadLinks.contains(current.id) {
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
+                    await applyLocalThreadLinks(for: current)
+                }
+                runtime[profile.id] = try await native.open(profile: current, userInitiated: userInitiated, namedDockCopies: deck.settings.usesNamedDockCopies)
                 if let index = deck.profiles.firstIndex(where: { $0.id == profile.id }) { deck.profiles[index].lastFocused = Date(); persist() }
                 selectedProfileID = profile.id
                 record("Profiles", "Opened selected profile.")
@@ -252,6 +355,8 @@ import Observation
         guard state == .open else { return }
         Task {
             do {
+                // focus() verifies the exact process itself. A separate preflight
+                // inspect duplicated that work before the activation request.
                 try await native.focus(profile: current, userInitiated: true)
                 runtime[current.id] = await native.inspect(profile: current)
             } catch is CancellationError {
@@ -265,6 +370,7 @@ import Observation
             } catch {
                 let snapshot = await native.inspect(profile: current)
                 runtime[current.id] = snapshot
+                if snapshot.state == .closed { open(current); return }
                 reportOpenFailure(error, profileName: current.name, isRunning: snapshot.state == .open)
             }
         }
@@ -283,7 +389,14 @@ import Observation
         }
     }
     func focus(_ profile: Profile, windowID: Int) { guard allowLiveOperation() else { return }; Task { do { try await native.focus(profile: profile, windowID: windowID, userInitiated: true) } catch { report(error) } } }
-    func requestQuit(_ profile: Profile) { guard !isDemo else { return }; Task { do { try await native.quit(profile: profile); await refresh() } catch { report(error) } } }
+    func requestQuit(_ profile: Profile) {
+        guard !isDemo else { return }
+        Task {
+            defer { scheduleRuntimeRecheck() }
+            do { try await native.quit(profile: profile); await refreshRuntime() }
+            catch { report(error) }
+        }
+    }
     @discardableResult func addProfile(name: String, authMode: AuthMode, homePath: String, dataPath: String, adoptExisting: Bool, color: String = "blue", startAtLogin: Bool = false) async throws -> Profile {
         beginUpdateWork(); defer { endUpdateWork() }
         try requireLiveOperation()
@@ -294,6 +407,7 @@ import Observation
                               dataPath: dataPath.isEmpty ? managerRoot.appendingPathComponent(id.uuidString + "/data").path : dataPath)
         profile.color = color; profile.createdByDeck = !adoptExisting; profile.manualOrder = deck.profiles.count
         profile.startAtLogin = startAtLogin
+        profile.localThreadLinksEnabled = true
         try DeckLogic.validateProfile(profile, against: deck.profiles)
         if !adoptExisting {
             guard !FileManager.default.fileExists(atPath: profile.homePath), !FileManager.default.fileExists(atPath: profile.dataPath) else { throw DeckError.message("A selected folder already exists. Use Adopt existing to preserve its contents.") }
@@ -314,6 +428,7 @@ import Observation
             storageFailure = "Could not finish saving \(profile.name). Its folders are preserved at \(profile.homePath). Check available disk space and reopen Profile Deck. If it is absent from the list, use Adopt existing folders to recover it. \(error.localizedDescription)"
             throw DeckError.message(storageFailure!)
         }
+        pendingLocalThreadLinkIDs.insert(profile.id)
         return profile
     }
 
@@ -323,6 +438,10 @@ import Observation
         for var profile in profiles {
             if proposed.contains(where: { $0.canonicalHome == profile.canonicalHome && $0.canonicalData == profile.canonicalData }) { continue }
             try DeckLogic.validateProfile(profile, against: proposed)
+            if profile.localThreadLinksEnabled == nil { profile.localThreadLinksEnabled = true }
+            if profile.localThreadLinksEnabled == true && profile.localThreadBridgePath == nil {
+                pendingLocalThreadLinkIDs.insert(profile.id)
+            }
             profile.manualOrder = proposed.count; proposed.append(profile)
         }
         deck.profiles = proposed; deck.world = world
@@ -348,11 +467,44 @@ import Observation
             }
         } catch { report(error) }
     }
+    func setNativeMenuBarIcon(_ visible: Bool, for profileID: UUID) {
+        guard let index = deck.profiles.firstIndex(where: { $0.id == profileID }) else { return }
+        deck.profiles[index].nativeMenuBarIconVisible = visible
+        let profile = deck.profiles[index]
+        pendingNativeMenuBarIconIDs.insert(profileID)
+        persist()
+        Task { await applyNativeMenuBarIconPreference(for: profile) }
+    }
+    func setAllNativeMenuBarIcons(_ visible: Bool) {
+        for index in deck.profiles.indices {
+            deck.profiles[index].nativeMenuBarIconVisible = visible
+            pendingNativeMenuBarIconIDs.insert(deck.profiles[index].id)
+        }
+        persist()
+        Task {
+            for profile in deck.profiles { await applyNativeMenuBarIconPreference(for: profile) }
+        }
+    }
+    private func applyNativeMenuBarIconPreference(for profile: Profile) async {
+        guard let current = deck.profiles.first(where: { $0.id == profile.id }),
+              current.canonicalHome == profile.canonicalHome,
+              let desired = current.nativeMenuBarIconVisible else { return }
+        do {
+            let result = try await nativeMenuBarIcons.apply(desired, to: current)
+            guard deck.profiles.first(where: { $0.id == current.id })?.nativeMenuBarIconVisible == desired else { return }
+            if result == .applied { pendingNativeMenuBarIconIDs.remove(current.id) }
+            else { pendingNativeMenuBarIconIDs.insert(current.id) }
+        } catch {
+            pendingNativeMenuBarIconIDs.insert(current.id)
+            errorMessage = "Could not save \(current.name)'s menu bar icon choice: \(error.localizedDescription)"
+        }
+    }
     func remove(_ profile: Profile) {
         guard !opening.contains(profile.id) else { errorMessage = "Wait for this profile to finish opening before removing it."; return }
         guard deck.world.memoryOwnerID != profile.id else { errorMessage = "This profile owns shared memory generation. Keep it registered until an explicit memory-owner handover is supported."; return }
         beginUpdateWork(); defer { endUpdateWork() }
         deck.profiles.removeAll { $0.id == profile.id }; runtime[profile.id] = nil; sharing[profile.id] = nil
+        pendingNativeMenuBarIconIDs.remove(profile.id)
         deck.usage.removeAll { $0.profileID == profile.id }; deck.tasks.removeAll { $0.profileID == profile.id }
         deck.integrations.removeAll { $0.profileID == profile.id }; if selectedProfileID == profile.id { selectedProfileID = deck.profiles.first?.id }
         if deck.world.memoryOwnerID == profile.id { deck.world.memoryOwnerID = nil }
@@ -398,6 +550,63 @@ import Observation
     func saveInstructions(text: String, expectedHash: String) async throws { beginUpdateWork(); defer { endUpdateWork() }; try requireLiveOperation(); let tx = try await shared.saveInstructions(world: deck.world, text: text, expectedHash: expectedHash); deck.transactions.append(tx); deck.world.revision = UUID().uuidString; persist(); await refresh() }
     func restore(_ transaction: ConfigurationTransaction) { guard allowLiveOperation() else { return }; beginUpdateWork(); Task { defer { endUpdateWork() }; do { try await shared.restore(transaction: transaction); if let i = deck.transactions.firstIndex(where: { $0.id == transaction.id }) { deck.transactions[i].state = .restored }; persist(); await refresh() } catch { report(error) } } }
     func performIntegration(action: String, integration: IntegrationStatus) { guard allowLiveOperation() else { return }; beginUpdateWork(); Task { defer { endUpdateWork() }; do { let result = try await integrations.perform(action: action, integration: integration, profiles: deck.profiles, world: deck.world); deck.transactions.append(contentsOf: result); persist(); await refreshIntegrations() } catch { report(error) } } }
+    func enableLocalThreadLinks(profileID: UUID?) {
+        guard allowLiveOperation(), let index = deck.profiles.firstIndex(where: { $0.id == profileID }) else { return }
+        deck.profiles[index].localThreadLinksEnabled = true
+        deck.profiles[index].localThreadBridgePath = nil
+        pendingLocalThreadLinkIDs.insert(deck.profiles[index].id)
+        attemptedLocalThreadLinks.remove(deck.profiles[index].id)
+        persist()
+        let profile = deck.profiles[index]
+        Task { await applyLocalThreadLinks(for: profile) }
+    }
+    func enableLocalThreadLinksForAll() {
+        guard allowLiveOperation() else { return }
+        for index in deck.profiles.indices {
+            deck.profiles[index].localThreadLinksEnabled = true
+            deck.profiles[index].localThreadBridgePath = nil
+            pendingLocalThreadLinkIDs.insert(deck.profiles[index].id)
+            attemptedLocalThreadLinks.remove(deck.profiles[index].id)
+        }
+        persist()
+        Task { for profile in deck.profiles { await applyLocalThreadLinks(for: profile) } }
+    }
+    private func applyLocalThreadLinks(for profile: Profile) async {
+        guard !configuringLocalThreadLinks.contains(profile.id) else { return }
+        configuringLocalThreadLinks.insert(profile.id)
+        defer { configuringLocalThreadLinks.remove(profile.id) }
+        guard let current = deck.profiles.first(where: { $0.id == profile.id }), current.localThreadLinksEnabled == true,
+              current.canonicalHome == profile.canonicalHome else { return }
+        guard let executable = Bundle.main.resourceURL?.appendingPathComponent("ProfileDeckThreadBridge"),
+              FileManager.default.isExecutableFile(atPath: executable.path) else {
+            errorMessage = "The local thread reader is missing from this Profile Deck build."
+            return
+        }
+        if (await native.inspect(profile: current)).state != .closed {
+            pendingLocalThreadLinkIDs.insert(profile.id)
+            return
+        }
+        // Avoid a repeated write on each monitor tick after a failure. A new
+        // launch or explicit Enable action retries with current source state.
+        attemptedLocalThreadLinks.insert(profile.id)
+        beginUpdateWork(); defer { endUpdateWork() }
+        do {
+            let tx = try await shared.applyIntegrationEdit(profile: current, edits: [
+                "mcp_servers.profile_deck_threads": .object([
+                    "command": .string(executable.path),
+                    "enabled": .bool(true)
+                ])
+            ], title: "Enable local Codex thread links")
+            deck.transactions.append(tx)
+            if tx.state == .applied, let index = deck.profiles.firstIndex(where: { $0.id == profile.id }) {
+                deck.profiles[index].localThreadBridgePath = executable.path
+                pendingLocalThreadLinkIDs.remove(profile.id)
+            }
+            persist()
+            if tx.state == .failed { errorMessage = tx.detail }
+            await refreshIntegrations()
+        } catch { report(error) }
+    }
     func openMCPBrowser(profileID: UUID?, copiedLink: Bool = false) {
         guard allowLiveOperation() else { return }
         guard let profile = deck.profiles.first(where: { $0.id == profileID }) else {
@@ -415,8 +624,11 @@ import Observation
             errorMessage = "Select the account that owns this MCP server before copying its sign-in command."
             return
         }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(MCPBrowserService.loginCommand(profile: profile, serverName: serverName), forType: .string)
+        do {
+            let command = try MCPBrowserService.loginCommand(profile: profile, serverName: serverName)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(command, forType: .string)
+        } catch { report(error) }
     }
     @discardableResult func saveIntegration(_ integration: IntegrationStatus) -> Bool {
         var desired = integration; desired.profileID = nil
@@ -447,6 +659,7 @@ import Observation
     func acknowledgeHandoff(_ id: UUID) { if let i = deck.handoffs.firstIndex(where: { $0.id == id }) { deck.handoffs[i].state = .acknowledged; persist() } }
     func markRead(_ task: TaskObservation) { if let i = deck.tasks.firstIndex(where: { $0.id == task.id && $0.profileID == task.profileID }) { deck.tasks[i].unread = false; persist() } }
     func updateSettings(_ settings: DeckSettings) {
+        guard isDemo || registryLoaded else { return }
         var proposed = settings
         proposed.refreshSeconds = min(900,max(30,settings.refreshSeconds))
         proposed.warningThreshold = min(98,max(1,settings.warningThreshold)); proposed.criticalThreshold = min(99,max(proposed.warningThreshold+1,settings.criticalThreshold))
@@ -582,7 +795,7 @@ import Observation
         let limit=Date().addingTimeInterval(-7*86400); deck.diagnostics=Array(deck.diagnostics.filter{$0.date>limit}.suffix(2000)); persist()
     }
     private func persist(allowedRemovedProfileIDs: Set<UUID> = []) {
-        guard canSave, !isDemo else { return }
+        guard registryLoaded, canSave, !isDemo else { return }
         beginUpdateWork()
         // Queue every save attempt before resolving its storage dependency. This
         // keeps quit/update coordination truthful even when storage is already

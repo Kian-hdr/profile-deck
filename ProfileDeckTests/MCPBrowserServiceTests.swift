@@ -24,12 +24,18 @@ final class MCPBrowserServiceTests: XCTestCase {
         }
     }
 
-    func testLoginCommandKeepsProfileAndServerAsSeparateShellValues() {
+    func testLoginCommandKeepsProfileAndServerAsSeparateShellValues() throws {
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent("Profile Deck CLI 'fixture-\(UUID().uuidString).app")
+        defer { try? FileManager.default.removeItem(at: app) }
+        let executable = app.appendingPathComponent("Contents/Resources/codex-cli/bin/codex")
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
         let profile = Profile(name: "Test", homePath: "/fixture/one's home", dataPath: "/fixture/data",
-                              appPath: "/Applications/ChatGPT.app")
-        let command = MCPBrowserService.loginCommand(profile: profile, serverName: "one's server")
+                              appPath: app.path)
+        let command = try MCPBrowserService.loginCommand(profile: profile, serverName: "one's server")
         XCTAssertEqual(command,
-            "CODEX_HOME='/fixture/one'\\''s home' '/Applications/ChatGPT.app/Contents/Resources/codex' mcp login --no-browser 'one'\\''s server'")
+            "CODEX_HOME='/fixture/one'\\''s home' '\(app.path.replacingOccurrences(of: "'", with: "'\\''"))/Contents/Resources/codex-cli/bin/codex' mcp login --no-browser 'one'\\''s server'")
     }
 
     func testDirectLoginIsOfferedOnlyForConfiguredHTTPServers() {

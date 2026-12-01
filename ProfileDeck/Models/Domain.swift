@@ -29,6 +29,12 @@ struct Profile: Identifiable, Codable, Hashable, Sendable {
     var billingSourceID: String?
     var showMenuUsage: Bool?
     var hiddenMenuUsageWindowIDs: Set<String>?
+    // Nil leaves the native client's own default untouched.
+    var nativeMenuBarIconVisible: Bool?
+    // Opt-in to the local read-only MCP bridge. Existing registrations are
+    // enabled by the 0.2.6 migration because their owner requested it.
+    var localThreadLinksEnabled: Bool?
+    var localThreadBridgePath: String?
     var hasLinkedAPIBilling: Bool { (verifiedAuthMode ?? authMode) == .apiKey && billingSourceID != nil }
     var showsMenuUsage: Bool { showMenuUsage ?? true }
     func menuWindows(from snapshot: UsageSnapshot?) -> [UsageWindow] {
@@ -261,6 +267,9 @@ struct Handoff: Identifiable, Codable, Sendable {
 struct DiagnosticEvent: Identifiable, Codable, Sendable { var id = UUID(); var date = Date(); var category: String; var message: String }
 struct DeckSettings: Codable, Sendable {
     var appearance = "System"
+    // Missing on older installations: launch the installed client without a copy.
+    var namedDockCopies: Bool?
+    var usesNamedDockCopies: Bool { namedDockCopies == true }
     // Legacy storage key retained so existing opt-in becomes the floating-tabs choice.
     var highContrastDark: Bool?
     var usesHighContrastTabs: Bool { highContrastDark == true }

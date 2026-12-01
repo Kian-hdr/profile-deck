@@ -1,6 +1,10 @@
 import SwiftUI
 import AppKit
 
+@MainActor private enum ProfileDeckRuntime {
+    static let model = AppModel()
+}
+
 @MainActor
 func showProfileDeckManager() {
     NSApp.activate(ignoringOtherApps: true)
@@ -12,13 +16,31 @@ func showProfileDeckManager() {
 }
 
 @MainActor final class DeckAppDelegate: NSObject, NSApplicationDelegate {
-    var model: AppModel?
+    let model = ProfileDeckRuntime.model
     var panels: PanelController?
-    func applicationDidFinishLaunching(_ notification:Notification) { NSApp.setActivationPolicy(.accessory); NSApp.activate() }
+    private var startup: Task<Void, Never>?
+    func applicationDidFinishLaunching(_ notification:Notification) {
+        NSApp.setActivationPolicy(.accessory); NSApp.activate()
+        Task { await prepare() }
+    }
+    func prepare() async {
+        if let startup { await startup.value; return }
+        let task = Task {
+            await model.bootstrap()
+            if panels == nil { panels = PanelController(model: model) }
+            panels?.applySettings()
+            SoftwareUpdateStore.shared.configure(model: model)
+        }
+        startup = task
+        await task.value
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { false }
-    func applicationWillTerminate(_ notification:Notification) { model?.stopMonitoring() }
+    func applicationShouldHandleReopen(_ sender:NSApplication, hasVisibleWindows:Bool) -> Bool {
+        _ = panels?.restoreTabsIfMiniaturized()
+        return false
+    }
+    func applicationWillTerminate(_ notification:Notification) { model.stopMonitoring() }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
-        guard let model else { return .terminateNow }
         guard !model.hasActiveUpdateWork, !SoftwareUpdateStore.hasOpenEditor() else {
             model.errorMessage = "Finish or cancel open editors and wait for Profile Deck's saves before quitting or installing an update."
             NotificationCenter.default.post(name: .deckShowManager, object: nil)
@@ -36,12 +58,12 @@ func showProfileDeckManager() {
 }
 @main struct ProfileDeckApp: App {
     @NSApplicationDelegateAdaptor(DeckAppDelegate.self) private var delegate
-    @State private var model=AppModel()
+    @State private var model=ProfileDeckRuntime.model
     var body: some Scene {
         Window("Profile Deck",id:"manager") {
             ManagerScene(model:model)
                 .frame(minWidth:800,minHeight:560)
-                .task { delegate.model=model; if delegate.panels == nil { delegate.panels=PanelController(model:model) }; await model.bootstrap(); delegate.panels?.applySettings(); SoftwareUpdateStore.shared.configure(model: model) }
+                .task { await delegate.prepare() }
         }.defaultSize(width:1100,height:740).windowToolbarStyle(.unified)
         .defaultLaunchBehavior(.presented)
         .commands {

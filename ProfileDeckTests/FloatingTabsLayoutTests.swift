@@ -103,6 +103,37 @@ final class FloatingTabsLayoutTests: XCTestCase {
         XCTAssertEqual(model.deck.profiles.map(\.tabVisible), tabVisibility)
         panel.close()
     }
+    @MainActor func testYellowMinimizesAndRestoresTheSameStripWithoutChangingTabs() async throws {
+        let model=AppModel(demo:true)
+        await model.bootstrap()
+        let selected=model.selectedProfileID
+        let tabVisibility=model.deck.profiles.map(\.tabVisible)
+        let controller=PanelController(model:model)
+        model.deck.settings.showFloatingTabs=true
+        let panel=try XCTUnwrap(controller.applyFloatingTabsVisibility())
+        defer { panel.close(); NSApp.setActivationPolicy(.accessory) }
+        let originalFrame=panel.frame
+        for _ in 0..<2 {
+            NotificationCenter.default.post(name:.deckMinimizeTabs,object:nil)
+            XCTAssertFalse(panel.isVisible)
+            XCTAssertTrue(PanelController.tabsMinimizedToDock)
+            XCTAssertEqual(NSApp.activationPolicy(),.regular)
+            XCTAssertTrue(model.deck.settings.showFloatingTabs)
+            XCTAssertTrue(controller.restoreTabsIfMiniaturized())
+            XCTAssertFalse(PanelController.tabsMinimizedToDock)
+            XCTAssertTrue(panel.isVisible)
+            XCTAssertEqual(NSApp.activationPolicy(),.accessory)
+            XCTAssertEqual(panel.frame,originalFrame)
+        }
+        NotificationCenter.default.post(name:.deckMinimizeTabs,object:nil)
+        XCTAssertTrue(PanelController.tabsMinimizedToDock)
+        NotificationCenter.default.post(name:.deckToggleTabs,object:nil)
+        XCTAssertFalse(PanelController.tabsMinimizedToDock)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertTrue(model.deck.settings.showFloatingTabs)
+        XCTAssertEqual(model.selectedProfileID,selected)
+        XCTAssertEqual(model.deck.profiles.map(\.tabVisible),tabVisibility)
+    }
     func testPointerMovementThresholdPreservesClicksAndSuppressesDrags() {
         var gesture=FloatingTabsPointerGesture()
         gesture.begin(at:CGPoint(x:10,y:20))

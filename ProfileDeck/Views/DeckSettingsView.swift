@@ -50,7 +50,37 @@ struct DeckSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Show floating profile tabs", isOn: binding(\.showFloatingTabs))
                 Button("Reset floating tabs position") { NotificationCenter.default.post(name: .deckResetTabs, object: nil) }
-                Text("Profile Deck stays in the menu bar without a Dock icon. Floating tabs are optional.").font(.caption).foregroundStyle(.secondary)
+                Text("Profile Deck stays in the menu bar. Minimizing floating tabs shows a temporary Dock icon so you can restore them.").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Storage") {
+                Toggle("Show profile names in the Dock", isOn: Binding(
+                    get: { model.deck.settings.usesNamedDockCopies },
+                    set: { var settings = model.deck.settings; settings.namedDockCopies = $0; model.updateSettings(settings) }
+                ))
+                Text("Off by default to save storage. When enabled, Profile Deck keeps a signed client copy for each account. Changes apply the next time an account opens.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("ChatGPT menu bar icons") {
+                Toggle("Show icons for all instances", isOn: Binding(
+                    get: { !model.deck.profiles.isEmpty && model.deck.profiles.allSatisfy { $0.nativeMenuBarIconVisible ?? true } },
+                    set: { model.setAllNativeMenuBarIcons($0) }
+                ))
+                Button("Hide all icons") { model.setAllNativeMenuBarIcons(false) }
+                    .disabled(model.deck.profiles.isEmpty || model.deck.profiles.allSatisfy { $0.nativeMenuBarIconVisible == false })
+                ForEach(model.deck.profiles) { profile in
+                    HStack {
+                        Toggle(profile.name, isOn: Binding(
+                            get: { model.deck.profiles.first(where: { $0.id == profile.id })?.nativeMenuBarIconVisible ?? true },
+                            set: { model.setNativeMenuBarIcon($0, for: profile.id) }
+                        ))
+                        if model.pendingNativeMenuBarIconIDs.contains(profile.id) {
+                            Text(model.runtime[profile.id]?.state == .open ? "Pending close" : "Applying…")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Text("Each native instance loads this choice when it opens. For a running instance, close it normally; Profile Deck applies the saved choice before reopening.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             SoftwareUpdateSettings()
             Section("Full-screen switching") {

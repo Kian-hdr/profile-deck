@@ -15,6 +15,7 @@ final class ProfileCreationTests: XCTestCase {
         XCTAssertEqual(profile.name, "New account")
         XCTAssertTrue(profile.startAtLogin)
         XCTAssertTrue(profile.createdByDeck)
+        XCTAssertEqual(profile.localThreadLinksEnabled, true)
         XCTAssertEqual(model.selectedProfileID, profile.id)
         XCTAssertEqual(model.section, .profiles)
         XCTAssertEqual(model.visibleProfiles.map(\.id), [profile.id])
@@ -43,6 +44,7 @@ final class ProfileCreationTests: XCTestCase {
         let profile = try await model.addProfile(name: "Adopted", authMode: .subscription,
             homePath: home.path, dataPath: data.path, adoptExisting: true)
         XCTAssertFalse(profile.createdByDeck)
+        XCTAssertEqual(profile.localThreadLinksEnabled, true)
         XCTAssertEqual(try String(contentsOf: sentinel, encoding: .utf8), "preserve")
         XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent(".profile-deck-owner").path))
     }

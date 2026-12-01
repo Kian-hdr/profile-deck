@@ -1,27 +1,9 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/README_Wordmark_Dark.svg">
-    <img src="docs/assets/README_Wordmark_Light.svg" width="230" height="42" alt="Profile Deck">
-  </picture>
-</p>
+# Profile Deck
 
-<p align="center">Manage separate ChatGPT and Codex profiles on your Mac.</p>
+<img src="Design/ProfileDeckIconPreview.png" alt="Profile Deck light icon" width="112" height="112"> <img src="Design/ProfileDeckIconPreviewDark.png" alt="Profile Deck dark icon" width="112" height="112">
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="Design/ProfileDeckIconPreviewDark.png">
-    <source media="(prefers-color-scheme: light)" srcset="Design/ProfileDeckIconPreview.png">
-    <img src="Design/ProfileDeckIconPreview.png" width="96" alt="Profile Deck macOS app icon">
-  </picture>
-</p>
-
-<p align="center">
-<a href="https://github.com/Kian-hdr/profile-deck/releases/download/v0.2.3/Profile-Deck-0.2.3-arm64.dmg"><img src="docs/assets/downloads/download_1.svg" width="240" height="48" alt="Download for macOS"></a>
-</p>
-
-<p align="center"><a href="https://github.com/Kian-hdr/profile-deck/releases/download/v0.2.3/Profile-Deck-0.2.3-arm64.dmg">DMG · Apple silicon · v0.2.3</a></p>
-
-<p align="center"><a href="#install">Install with Homebrew</a> · <a href="https://github.com/Kian-hdr/profile-deck/releases/tag/v0.2.3">Release notes</a></p>
+The app icon uses a light blue default and Icon Composer's System Dark
+background for dark appearance, plus a system-generated monochrome appearance.
 
 A native macOS companion for separate ChatGPT/Codex profiles with one shared working environment.
 
@@ -33,10 +15,10 @@ Profile Deck 0.2.3 (build 33) supports Apple silicon Macs running macOS 26 or
 later. Download the signed and notarized
 [Profile Deck DMG](https://github.com/Kian-hdr/profile-deck/releases/tag/v0.2.3),
 open it, and move **Profile Deck.app** to Applications. The matching Homebrew cask
-is available from the [Kian-hdr tap](https://github.com/Kian-hdr/homebrew-apps):
+is available from the [Kian-hdr tap](https://github.com/Kian-hdr/homebrew-tap):
 
 ```sh
-brew install --cask kian-hdr/apps/profile-deck
+brew install --cask Kian-hdr/tap/profile-deck
 ```
 
 For an agent-guided installation, copy the [setup prompt](SETUP-PROMPT.md) into
@@ -89,11 +71,19 @@ For a directly configured HTTP MCP server, its card also offers **Copy isolated 
 
 Tabs follow the profile's focused/main window, preserving its full-screen state. In Settings → General → Full-screen switching, choose **Enable window access** and allow Profile Deck in macOS Accessibility settings for window targeting. With one unambiguous native window, ordinary app activation can still work without this access. With several windows, missing permission or ambiguous window identity is reported instead of claiming the requested Space arrived.
 
-Profile Deck runs as a menu-bar utility without a Dock icon, including while the manager is open and floating tabs are disabled. Open the manager from the menu bar or the strip's green control. Floating tabs remain optional and can join other applications' full-screen Spaces. The global Mission Control Space-switching preference is never modified.
+Profile Deck runs as a menu-bar utility without a Dock icon while its floating tabs are open or hidden. Minimizing the strip temporarily shows a Profile Deck Dock icon; click it or choose **Restore tabs** from the menu bar to return to the same strip. Open the manager from the menu bar or the strip's green control. Floating tabs remain optional and can join other applications' full-screen Spaces. The global Mission Control Space-switching preference is never modified.
 
 Settings → General offers high contrast for the floating tab bar only. The manager and menu-bar popover retain their normal native appearance. Existing high-contrast choices carry over to the tab bar.
 
-The floating strip uses one fixed-height row. Tab widths adapt within the display bounds; an explicit overflow menu keeps very large sets reachable. A closed tab is muted but remains enabled to open its verified instance; a running tab stays normal and focuses that instance. Opening, unknown and unresponsive states are labelled separately and never presented as closed. Red hides the strip, yellow is disabled, and green opens the manager. This green action is custom, not macOS zoom. Right-click for tab visibility, ordering and strip options. Hiding or closing the strip updates the menu's Show tabs control immediately.
+Settings → General also controls each native ChatGPT instance's menu bar icon, with an all-instances switch. Profile Deck's own menu bar icon stays available. A running instance shows **Pending close** after a change; close it normally and Profile Deck saves the choice before its next launch. The setting lives in that instance's isolated Codex home and is loaded by the native client on launch. These controls are for the installed macOS client version tested with this build; a future native update may require compatibility work.
+
+The floating strip uses one fixed-height row. Tab widths adapt within the display bounds; an explicit overflow menu keeps very large sets reachable. A closed tab is muted but remains enabled to open its verified instance; a running tab stays normal and focuses that instance. Opening, unknown and unresponsive states are labelled separately and never presented as closed. Red hides the strip, yellow parks it in the Dock, and green opens the manager. The yellow action uses a temporary app Dock icon because macOS does not miniaturize this borderless panel as a normal window. Right-click for tab visibility, ordering and strip options. Hiding or closing the strip updates the menu's Show tabs control immediately.
+
+Double-click a running profile tab to choose **Quit instance**, or use the same action in its right-click menu. Profile Deck requests a normal quit from that exact verified native process; the native app handles unsaved-work prompts. When it exits, the tab and menu profile heading dim. Native launch and quit events trigger quick status checks with bounded retries, and a lightweight check runs every 10 seconds if an event is missed.
+
+A single tab click selects immediately. Keyboard focus no longer draws a second selection-looking outline around another tab.
+
+Profile Deck opens the installed official client directly by default, avoiding per-account application copies. Settings → General → Storage offers **Show profile names in the Dock** when distinct Dock labels are useful. This opt-in creates unchanged, OpenAI-signed APFS clones under Profile Deck's Application Support folder. Copies are verified against the installed client; obsolete versions are pruned after a validated cache hit or a new copy. Existing running instances retain their current Dock labels until normally closed and reopened. Turning the option off avoids future copies; existing copies remain until separately cleaned while closed. Account authentication and histories stay isolated in either mode.
 
 Manual order is stored once and is shared by the manager, menu and floating strip. Drag rows in the manager or use Move up/Move down while Manual order is selected. Other sorts are temporary views and cannot silently rewrite the saved order; filtered drags reorder only the visible slots.
 
@@ -113,7 +103,8 @@ Each profile's menu-bar card shows a prominent earned reset-credit badge only wh
 - The manager sidebar includes **Quit Profile Deck** for closing the companion without opening Activity Monitor.
 - Shared package/configuration changes defer when an affected instance is running.
 - Handoffs require review and source ownership release for overlapping edits. Copy-and-open does not submit a task.
-- For chat-only context, create a ChatGPT shared-conversation link in the source profile and add it to a Handoff. The copied continuation brief includes that reviewed snapshot for the destination agent to read before it works. Private `codex://` and `chatgpt.com/c/...` deep links are intentionally rejected: they identify a source-profile conversation but do not grant another profile access to it.
+- For a local Codex task, give another enabled Profile Deck instance its `codex://threads/<thread-id>` link and ask it to use the `read_local_thread` tool. The tool reads user and assistant text from the registered source home, in pages for long threads. It omits reasoning, tool output, attachments and live task state. Profile Deck installs the tool when each native instance is closed; running instances retain their current tool set until a normal close and reopen, and an existing task may need to be recreated to discover it. Cloud-only tasks and private `chatgpt.com/c/...` links are not supported by this reader.
+- For a ChatGPT conversation, create a shared-conversation link in the source profile and add it to a Handoff. The copied continuation brief includes that reviewed snapshot. The Handoff field still rejects private `codex://` and `chatgpt.com/c/...` links because copying a private URL alone does not carry the local reader into the destination.
 
 ## Data and recovery
 
@@ -123,7 +114,8 @@ Portable export includes profile labels and desired integration identifiers, not
 
 ## License and distribution
 
-Profile Deck is GPL-3.0-only. Original work is copyrighted by Kian Konrad. See [LICENSE](LICENSE), [third-party notices](THIRD_PARTY_NOTICES),
+Profile Deck is GPL-3.0-only. Original work is copyrighted by Kian Konrad
+Tajbakhsh. See [LICENSE](LICENSE), [third-party notices](THIRD_PARTY_NOTICES),
 and the [dependency inventory](docs/DEPENDENCIES.md). Provider applications
 and independently installed plugins retain their own licenses. No provider
 endorsement is implied. Report security issues through

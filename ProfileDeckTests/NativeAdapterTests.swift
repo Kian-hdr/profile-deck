@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 @testable import ProfileDeck
 
 final class NativeAdapterTests: XCTestCase {
@@ -67,6 +68,17 @@ final class NativeAdapterTests: XCTestCase {
         XCTAssertThrowsError(try NativeAdapter.validatePaths(Profile(name: "bad", homePath: "relative", dataPath: "/tmp/data")))
     }
 
+    func testNamedClientExecutableBelongsOnlyToItsProfile() {
+        let owner = Profile(name: "Personal", homePath: "/tmp/owner-home", dataPath: "/tmp/owner-data")
+        let other = Profile(name: "Alpha", homePath: "/tmp/other-home", dataPath: "/tmp/other-data")
+        let original = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
+        let named = NamedClientBundle.root.appendingPathComponent(owner.id.uuidString.lowercased())
+            .appendingPathComponent("signed-version/Personal.app/Contents/MacOS/ChatGPT").path
+        XCTAssertTrue(NamedClientBundle.contains(executable: named, for: owner, originalExecutable: original))
+        XCTAssertFalse(NamedClientBundle.contains(executable: named, for: other, originalExecutable: original))
+        XCTAssertFalse(NamedClientBundle.contains(executable: named + "-helper", for: owner, originalExecutable: original))
+    }
+
     func testJSONPreservesNullAndNestedConfigTypes() throws {
         let value: JSONValue = .object(["edits": .array([.object(["keyPath": .string("features.example"), "value": .bool(false)])]), "expectedVersion": .null])
         XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(value)), value)
@@ -126,6 +138,66 @@ final class NativeAdapterTests: XCTestCase {
         let usage = await adapter.usage(profile: profile)
         XCTAssertNotNil(usage.error)
         XCTAssertTrue(usage.windows.isEmpty)
+    }
+
+    @MainActor func testRuntimeReconciliationClearsStaleOpenState() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ProfileDeckRuntimeTests-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("Fixture.app")
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        let info: [String: String] = ["CFBundleIdentifier": "com.openai.codex", "CFBundleExecutable": "Fixture"]
+        let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        try plist.write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let profile = Profile(name: "Fixture", homePath: root.appendingPathComponent("home").path,
+                              dataPath: root.appendingPathComponent("data").path, appPath: app.path)
+        let model = AppModel(directory: root.appendingPathComponent("manager"), demo: false)
+        model.deck.profiles = [profile]
+        model.runtime[profile.id] = RuntimeSnapshot(profileID: profile.id, state: .open)
+
+        await model.refreshRuntime()
+
+        XCTAssertEqual(model.runtime[profile.id]?.state, .closed)
+        XCTAssertNil(model.runtime[profile.id]?.pid)
+    }
+
+    @MainActor func testNamedSignedClientLaunchAndQuitWithDisposableProfile() async throws {
+        guard FileManager.default.fileExists(atPath: "/tmp/profile-deck-live-named-client-opt-in") else {
+            throw XCTSkip("Opt-in live test; never starts the provider during the synthetic suite.")
+        }
+        let source = "/Applications/ChatGPT.app"
+        guard FileManager.default.fileExists(atPath: source) else { throw XCTSkip("Official client unavailable.") }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ProfileDeckNamedClient-" + UUID().uuidString)
+        let home = root.appendingPathComponent("home"), data = root.appendingPathComponent("data")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        let profile = Profile(name: "Dock Label Fixture", homePath: home.path, dataPath: data.path, appPath: source)
+        let named = try await NamedClientBundle.prepare(for: profile)
+        XCTAssertEqual(named.lastPathComponent, "Dock Label Fixture.app")
+        let model = AppModel(directory: root.appendingPathComponent("manager"), demo: false)
+        model.deck.profiles = [profile]
+        model.startRuntimeMonitoring()
+        defer { model.stopMonitoring() }
+        let adapter = NativeAdapter()
+        let opened = try await adapter.open(profile: profile)
+        XCTAssertEqual(opened.state, .open)
+        let pid = try XCTUnwrap(opened.pid)
+        XCTAssertEqual(NSRunningApplication(processIdentifier: pid)?.bundleURL?.path, named.path)
+        await model.refreshRuntime()
+        XCTAssertEqual(model.runtime[profile.id]?.state, .open)
+        try await adapter.quit(profile: profile)
+        var closed = await adapter.inspect(profile: profile)
+        for _ in 0..<20 where closed.state != .closed {
+            try await Task.sleep(for: .milliseconds(250))
+            closed = await adapter.inspect(profile: profile)
+        }
+        XCTAssertEqual(closed.state, .closed)
+        for _ in 0..<24 where model.runtime[profile.id]?.state != .closed {
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertEqual(model.runtime[profile.id]?.state, .closed, "Workspace exit notification should reconcile the tab and menu state")
+        try FileManager.default.removeItem(at: root)
+        try FileManager.default.removeItem(at: NamedClientBundle.root.appendingPathComponent(profile.id.uuidString.lowercased()))
+        try FileManager.default.removeItem(at: ProfileRuntimePaths.root.appendingPathComponent(profile.id.uuidString.lowercased()))
     }
 
     func testAdministrationRejectsTaskOwnershipAndTokenRefreshBeforeStartingHelper() async {

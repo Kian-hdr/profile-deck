@@ -37,6 +37,23 @@ final class MenuPopoverTests: XCTestCase {
         XCTAssertEqual(large, natural)
         XCTAssertEqual(MenuPopoverLayout.listHeight(naturalHeight: natural, screenHeight: 100, chromeHeight: 180), 0)
     }
+    @MainActor func testProfilesArrivingAfterMenuPresentationBecomeVisible() async throws {
+        let model = AppModel(demo: true)
+        let host = NSHostingView(rootView: MenuContentView(model: model))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host
+        defer { window.close() }
+        window.orderFront(nil)
+        try await Task.sleep(for: .milliseconds(150))
+        host.layoutSubtreeIfNeeded()
+        let emptyHeight = host.fittingSize.height
+
+        await model.bootstrap()
+        XCTAssertFalse(model.deck.profiles.isEmpty)
+        try await Task.sleep(for: .milliseconds(150))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(host.fittingSize.height, emptyHeight + 60)
+    }
     @MainActor func testTwoProfilesRenderWithoutScrollView() async throws {
         let model = AppModel(demo: true)
         await model.bootstrap()

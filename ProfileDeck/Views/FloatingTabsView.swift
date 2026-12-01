@@ -36,6 +36,7 @@ struct FloatingTabsView: View {
     @State private var showSearch = false
     @State private var stripHovered=false
     @State private var hoveredProfileID: UUID?
+    @State private var quitProfile: Profile?
     private var profiles: [Profile] {
         model.deck.profiles.filter { !$0.hidden && $0.tabVisible && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)) }
             .sorted { if $0.manualOrder != $1.manualOrder { return $0.manualOrder < $1.manualOrder }; return $0.id.uuidString < $1.id.uuidString }
@@ -85,6 +86,17 @@ struct FloatingTabsView: View {
                 }
             }
         }
+        .confirmationDialog("Quit \(quitProfile?.name ?? "profile") instance?", isPresented: Binding(
+            get: { quitProfile != nil }, set: { if !$0 { quitProfile = nil } }
+        ), titleVisibility: .visible) {
+            Button("Quit instance", role: .destructive) {
+                if let quitProfile { model.requestQuit(quitProfile) }
+                quitProfile = nil
+            }
+            Button("Cancel", role: .cancel) { quitProfile = nil }
+        } message: {
+            Text("This closes the full ChatGPT instance and may interrupt running work. The native app handles unsaved changes.")
+        }
     }
     private var preferredSize: CGSize {
         CGSize(width: FloatingTabsLayout.preferredWidth(count: model.deck.profiles.filter { !$0.hidden && $0.tabVisible }.count, maximumWidth: maximumWidth), height: FloatingTabsLayout.panelHeight)
@@ -105,7 +117,9 @@ struct FloatingTabsView: View {
             FloatingTrafficLight(color:.red,symbol:"xmark",label:"Hide profile tabs",stripHovered:stripHovered) {
                 NotificationCenter.default.post(name:.deckHideTabs,object:nil)
             }
-            FloatingTrafficLight(color:.yellow,symbol:"minus",label:"Minimize unavailable",stripHovered:stripHovered,enabled:false) {}
+            FloatingTrafficLight(color:.yellow,symbol:"minus",label:"Minimize profile tabs to Dock",stripHovered:stripHovered) {
+                NotificationCenter.default.post(name:.deckMinimizeTabs,object:nil)
+            }
             FloatingTrafficLight(color:.green,symbol:"plus",label:"Open manager",stripHovered:stripHovered) {
                 NotificationCenter.default.post(name:.deckShowManager,object:nil)
             }
@@ -138,28 +152,32 @@ struct FloatingTabsView: View {
     }
     private func tab(_ profile: Profile) -> some View {
         let presentation = presentation(for: profile)
-        return Button { activate(profile) } label: {
-            HStack(spacing: 6) {
-                ProfileGlyph(profile: profile).frame(width: 16)
-                Text(profile.name).font(.callout).lineLimit(1).truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if model.deck.tasks.contains(where: { $0.profileID == profile.id && $0.unread }) {
-                    Image(systemName: "circle.fill").font(.system(size: 6)).accessibilityLabel("Unread update")
-                }
-            }
-            .padding(.horizontal, 8).frame(maxWidth: .infinity).frame(height: FloatingTabsLayout.rowHeight)
-            .contentShape(RoundedRectangle(cornerRadius: 7))
-            .background(tabBackground(profile), in: RoundedRectangle(cornerRadius: 7))
-            .overlay {
-                if model.deck.settings.usesHighContrastTabs {
-                    RoundedRectangle(cornerRadius:7).strokeBorder((model.selectedProfileID == profile.id ? DeckVercelPalette.focusBorder : DeckVercelPalette.border),lineWidth:1)
-                }
+        return HStack(spacing: 6) {
+            ProfileGlyph(profile: profile).frame(width: 16)
+            Text(profile.name).font(.callout).lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if model.deck.tasks.contains(where: { $0.profileID == profile.id && $0.unread }) {
+                Image(systemName: "circle.fill").font(.system(size: 6)).accessibilityLabel("Unread update")
             }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 8).frame(maxWidth: .infinity).frame(height: FloatingTabsLayout.rowHeight)
+        .contentShape(RoundedRectangle(cornerRadius: 7))
+        .background(tabBackground(profile), in: RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            if model.deck.settings.usesHighContrastTabs {
+                RoundedRectangle(cornerRadius:7).strokeBorder((model.selectedProfileID == profile.id ? DeckVercelPalette.focusBorder : DeckVercelPalette.border),lineWidth:1)
+            }
+        }
         .foregroundStyle(model.deck.settings.usesHighContrastTabs ? DeckVercelPalette.ink : (model.selectedProfileID == profile.id ? Color.accentColor : Color.primary))
         .opacity(presentation.opacity)
-        .disabled(!presentation.allowsActivation)
+        .focusable(presentation.allowsActivation)
+        .focusEffectDisabled()
+        // Select on the first click. Waiting to rule out a double-click makes
+        // every ordinary profile switch feel delayed.
+        .onTapGesture { activate(profile) }
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            if presentation.state == .open { quitProfile = profile }
+        })
         .onHover { hovering in
             if hovering { hoveredProfileID=profile.id }
             else if hoveredProfileID == profile.id { hoveredProfileID=nil }
@@ -167,12 +185,22 @@ struct FloatingTabsView: View {
         .help("\(presentation.detail) \(profile.name)")
         .accessibilityLabel("\(presentation.action) \(profile.name)")
         .accessibilityValue(presentation.detail)
-        .accessibilityAddTraits(model.selectedProfileID == profile.id ? .isSelected : [])
+        .accessibilityAddTraits(model.selectedProfileID == profile.id ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { activate(profile) }
+        .accessibilityActions {
+            if presentation.state == .open {
+                Button("Quit instance") { quitProfile = profile }
+            }
+        }
+        .onKeyPress(.return) { activate(profile); return .handled }
         .contextMenu {
             Button(profile.favorite ? "Unpin" : "Pin") { var p = profile; p.favorite.toggle(); model.update(p) }
             Button("Move earlier") { model.move(profile, offset: -1) }
             Button("Move later") { model.move(profile, offset: 1) }
             Button("Open profile") { model.open(profile) }
+            if presentation.state == .open {
+                Button("Quit instance…") { quitProfile = profile }
+            }
             Divider()
             Button("Hide tab") { var p = profile; p.tabVisible = false; model.update(p) }
         }
@@ -189,12 +217,19 @@ struct FloatingTabsView: View {
 
 struct FloatingTabPresentation: Equatable {
     let state: ProcessState
-    var action: String { state == .open ? "Focus" : "Open" }
+    var action: String {
+        switch state {
+        case .open: "Focus"
+        case .closed: "Open"
+        case .launching: "Opening"
+        case .unknown, .unresponsive: "Check"
+        }
+    }
     var allowsActivation: Bool { state == .closed || state == .open }
     var opacity: Double { state == .closed ? 0.62 : state == .unknown || state == .unresponsive ? 0.74 : 1 }
     var detail: String {
         switch state {
-        case .open: "Running native instance. Click to select."
+        case .open: "Running native instance. Click to select; double-click for quit options."
         case .closed: "Confirmed closed native instance. Click to open."
         case .launching: "Opening native instance."
         case .unknown: "Native instance state could not be verified. Open the manager for details."

@@ -8,6 +8,7 @@ extension Notification.Name {
     static let deckSwitcherPresented = Notification.Name("ProfileDeck.SwitcherPresented")
     static let deckToggleTabs = Notification.Name("ProfileDeck.ToggleTabs")
     static let deckHideTabs = Notification.Name("ProfileDeck.HideTabs")
+    static let deckMinimizeTabs = Notification.Name("ProfileDeck.MinimizeTabs")
     static let deckTabsPointerRefresh = Notification.Name("ProfileDeck.TabsPointerRefresh")
     static let deckResetTabs = Notification.Name("ProfileDeck.ResetTabs")
     static let deckSettingsChanged = Notification.Name("ProfileDeck.SettingsChanged")
@@ -109,6 +110,7 @@ final class FloatingTabsPanel: NSPanel {
 }
 
 @MainActor final class PanelController {
+    private(set) static var tabsMinimizedToDock=false
     private var switcher: NSPanel?
     private var tabs: NSPanel?
     private var hotKey: EventHotKeyRef?
@@ -118,8 +120,15 @@ final class FloatingTabsPanel: NSPanel {
     init(model:AppModel) {
         self.model=model
         observe(.deckShowSwitcher) { [weak self] in self?.showSwitcher() }
-        observe(.deckToggleTabs) { [weak self] in guard let self else { return }; var s=self.model.deck.settings; s.showFloatingTabs.toggle(); self.model.updateSettings(s) }
+        observe(.deckToggleTabs) { [weak self] in
+            guard let self else { return }
+            if self.restoreTabsIfMiniaturized() { return }
+            var settings=self.model.deck.settings
+            settings.showFloatingTabs.toggle()
+            self.model.updateSettings(settings)
+        }
         observe(.deckHideTabs) { [weak self] in self?.hideTabs() }
+        observe(.deckMinimizeTabs) { [weak self] in self?.minimizeTabs() }
         observe(.deckResetTabs) { [weak self] in self?.tabs?.center() }
         observe(.deckSettingsChanged) { [weak self] in self?.applySettings() }
         observers.append(NotificationCenter.default.addObserver(forName:NSApplication.didChangeScreenParametersNotification,object:nil,queue:.main) { [weak self] _ in MainActor.assumeIsolated { self?.keepTabsReachable() } })
@@ -145,7 +154,7 @@ final class FloatingTabsPanel: NSPanel {
         let key=EventHotKeyID(signature:0x50444543,id:1)
         let status=RegisterEventHotKey(model.deck.settings.shortcutKeyCode,model.deck.settings.shortcutModifiers,key,GetApplicationEventTarget(),0,&hotKey)
         model.shortcutError=status == noErr ? nil : "That shortcut is already in use. Choose another shortcut in Settings."
-        NSApp.setActivationPolicy(.accessory)
+        updateActivationPolicy()
         applyFloatingTabsVisibility()
         switch model.deck.settings.appearance { case "Dark":NSApp.appearance=NSAppearance(named:.darkAqua); case "Light":NSApp.appearance=NSAppearance(named:.aqua); default:NSApp.appearance=nil }
     }
@@ -160,14 +169,38 @@ final class FloatingTabsPanel: NSPanel {
         NotificationCenter.default.post(name:.deckSwitcherPresented,object:nil)
     }
     @discardableResult func applyFloatingTabsVisibility() -> NSPanel? {
-        if model.deck.settings.showFloatingTabs { showTabs() } else { tabs?.orderOut(nil) }
+        if model.deck.settings.showFloatingTabs {
+            if !Self.tabsMinimizedToDock { showTabs() }
+        } else { hideTabs() }
         return tabs
     }
     private func hideTabs() {
+        Self.tabsMinimizedToDock=false
         tabs?.orderOut(nil)
+        updateActivationPolicy()
         guard model.deck.settings.showFloatingTabs else { return }
         var settings=model.deck.settings; settings.showFloatingTabs=false
         model.updateSettings(settings)
+    }
+    private func minimizeTabs() {
+        guard model.deck.settings.showFloatingTabs, let panel=tabs, panel.isVisible, !Self.tabsMinimizedToDock else { return }
+        panel.saveFrame(usingName:"ProfileDeckTabs")
+        // Borderless nonactivating panels do not miniaturize reliably. Reveal
+        // the app in the Dock only while this same strip is parked there.
+        guard NSApp.setActivationPolicy(.regular) else {
+            model.errorMessage="macOS could not show Profile Deck in the Dock. The profile tabs are still visible."
+            return
+        }
+        Self.tabsMinimizedToDock=true
+        panel.orderOut(nil)
+    }
+    func restoreTabsIfMiniaturized() -> Bool {
+        guard model.deck.settings.showFloatingTabs, Self.tabsMinimizedToDock else { return false }
+        showTabs()
+        return true
+    }
+    private func updateActivationPolicy() {
+        NSApp.setActivationPolicy(Self.tabsMinimizedToDock ? .regular : .accessory)
     }
     private func showTabs() {
         if tabs == nil {
@@ -192,7 +225,9 @@ final class FloatingTabsPanel: NSPanel {
                 MainActor.assumeIsolated { self?.keepTabsReachable() }
             })
         }
+        Self.tabsMinimizedToDock=false
         keepTabsReachable(); tabs?.orderFrontRegardless()
+        updateActivationPolicy()
         if let tabs { NotificationCenter.default.post(name:.deckTabsPointerRefresh,object:tabs,userInfo:["hovered":tabs.frame.contains(NSEvent.mouseLocation)]) }
     }
     private func tabsContent(for panel: NSPanel) -> FloatingTabsView {

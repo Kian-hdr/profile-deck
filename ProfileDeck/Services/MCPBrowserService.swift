@@ -49,10 +49,10 @@ enum MCPBrowserService {
         ["-n", "-a", chrome.path, "--args", "--user-data-dir=\(dataDirectory.path)", destination.absoluteString]
     }
 
-    static func loginCommand(profile: Profile, serverName: String) -> String {
+    static func loginCommand(profile: Profile, serverName: String) throws -> String {
         func quoted(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        let executable = URL(fileURLWithPath: profile.appPath).appendingPathComponent("Contents/Resources/codex").path
-        return "CODEX_HOME=\(quoted(profile.canonicalHome)) \(quoted(executable)) mcp login --no-browser \(quoted(serverName))"
+        guard let executable = ProviderCLI.executableURL(in: profile.appPath) else { throw ProviderRPCError.unavailable }
+        return "CODEX_HOME=\(quoted(profile.canonicalHome)) \(quoted(executable.path)) mcp login --no-browser \(quoted(serverName))"
     }
 
     @MainActor static func open(profile: Profile, copiedAuthorizationLink: String? = nil) async throws {

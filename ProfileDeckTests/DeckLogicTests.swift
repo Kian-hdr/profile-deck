@@ -170,4 +170,22 @@ final class DeckLogicTests: XCTestCase {
         XCTAssertTrue(model.errorMessage?.contains("Restore the manager database") == true)
         XCTAssertTrue(model.deck.profiles.isEmpty)
     }
+    @MainActor func testSettingsBeforeRegistryLoadCannotReplaceSavedProfiles() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var saved = PersistedDeck()
+        saved.profiles = [profile("One"), profile("Two")]
+        try await DeckStore(directory: directory).save(saved, revision: 1)
+
+        let model = AppModel(directory: directory, demo: false)
+        var settings = model.deck.settings
+        settings.showFloatingTabs = true
+        model.updateSettings(settings)
+
+        XCTAssertFalse(model.registryLoaded)
+        XCTAssertFalse(model.deck.settings.showFloatingTabs)
+        XCTAssertTrue(model.storageAvailable)
+        let recovered = try await DeckStore(directory: directory).load()
+        XCTAssertEqual(recovered?.profiles.map(\.id), saved.profiles.map(\.id))
+    }
 }

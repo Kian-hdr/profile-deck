@@ -45,8 +45,17 @@ actor NativeAdapter {
         var matches: [NativeProcessIdentity] = []
         var ambiguous = false
         for pid in candidates {
-            guard let identity = Self.readIdentity(pid: pid) else { ambiguous = true; continue }
-            if identity.executable == expectedExecutable && identity.home == profile.canonicalHome && identity.data == profile.canonicalData {
+            // A different ChatGPT account may be exiting while we inspect it.
+            // Its transient PID must not make every other profile unknown.
+            if let executable = Self.readExecutablePath(pid: pid),
+               !Self.matchesExecutable(executable, profile: profile, original: expectedExecutable),
+               lockPID != pid { continue }
+            guard let identity = Self.readIdentity(pid: pid) else {
+                if lockPID == pid || Darwin.kill(pid, 0) == 0 { ambiguous = true }
+                continue
+            }
+            if Self.matchesExecutable(identity.executable, profile: profile, original: expectedExecutable) &&
+               identity.home == profile.canonicalHome && identity.data == profile.canonicalData {
                 matches.append(identity)
             } else if lockPID == pid { ambiguous = true }
         }
@@ -66,7 +75,7 @@ actor NativeAdapter {
         return result
     }
 
-    func open(profile: Profile, userInitiated: Bool = false) async throws -> RuntimeSnapshot {
+    func open(profile: Profile, userInitiated: Bool = false, namedDockCopies: Bool = false) async throws -> RuntimeSnapshot {
         guard !opening.contains(profile.id) else { throw DeckError.message("This profile is already opening.") }
         let existing = await inspect(profile: profile)
         if existing.state == .open { try await focus(profile: profile, userInitiated: userInitiated); return await inspect(profile: profile) }
@@ -87,19 +96,26 @@ actor NativeAdapter {
         let runtimePaths = try ProfileRuntimePaths.prepare(profile)
         let lock = try ProfileOperationLock(home: profile.canonicalHome)
         defer { withExtendedLifetime(lock) {} }
+        // A named outer bundle gives the Dock a profile label without changing
+        // the signed OpenAI contents. The original client remains the fallback.
+        let namedBundle = namedDockCopies ? try? await NamedClientBundle.prepare(for: profile) : nil
+        let launchPath = namedBundle?.path ?? profile.appPath
         opening.insert(profile.id)
         defer { opening.remove(profile.id) }
         var environment = ProcessRunner.profileEnvironment(home: runtimePaths.home)
         environment.removeValue(forKey: "CODEX_HOME")
         let launched = try await ProcessRunner.run(executable: "/usr/bin/open", arguments: [
             "-n", "--env", "CODEX_HOME=\(runtimePaths.home)", "--env", "CODEX_ELECTRON_USER_DATA_PATH=\(runtimePaths.data)",
-            profile.appPath, "--args", "--user-data-dir=\(runtimePaths.data)"
+            launchPath, "--args", "--user-data-dir=\(runtimePaths.data)"
         ], environment: environment, timeout: 15, maximumOutputBytes: 8192)
         guard launched.exitCode == 0 else { throw DeckError.message("macOS could not open this isolated profile.") }
         for _ in 0..<60 {
             try await Task.sleep(for: .milliseconds(250))
             let snapshot = await inspect(profile: profile)
-            if snapshot.state == .open { return snapshot }
+            if snapshot.state == .open {
+                if namedDockCopies && namedBundle == nil { var fallback = snapshot; fallback.detail += " The named Dock copy was unavailable, so the standard ChatGPT label is in use."; return fallback }
+                return snapshot
+            }
             if snapshot.state == .unknown { throw DeckError.message(snapshot.detail) }
         }
         throw DeckError.message("Opening was requested, but the profile identity could not be verified. Check the client before trying again.")
@@ -112,8 +128,11 @@ actor NativeAdapter {
         guard let expectedExecutable = Self.executablePath(profile) else {
             throw DeckError.message("The client executable could not be found. Check the application in this profile's settings.")
         }
-        let identity = NativeProcessIdentity(pid: pid, start: start, executable: expectedExecutable,
-                                             home: profile.canonicalHome, data: profile.canonicalData)
+        guard let identity = Self.readIdentity(pid: pid), identity.start == start,
+              Self.matchesExecutable(identity.executable, profile: profile, original: expectedExecutable),
+              identity.home == profile.canonicalHome, identity.data == profile.canonicalData else {
+            throw DeckError.message("This profile's running instance changed. Refresh the profiles and try again.")
+        }
         do {
             try await ProfileActivation.focus(identity: identity, userInitiated: userInitiated)
         } catch ProfileActivation.Failure.identityChanged {
@@ -136,8 +155,8 @@ actor NativeAdapter {
         guard snapshot.state == .open, let pid = snapshot.pid, let start = snapshot.processStart else { throw DeckError.message(snapshot.detail) }
         let expectedExecutable = Self.executablePath(profile)
         let accepted = await MainActor.run {
-            guard let identity = Self.readIdentity(pid: pid), identity.start == start,
-                  identity.executable == expectedExecutable,
+            guard let expectedExecutable, let identity = Self.readIdentity(pid: pid), identity.start == start,
+                  Self.matchesExecutable(identity.executable, profile: profile, original: expectedExecutable),
                   identity.home == profile.canonicalHome, identity.data == profile.canonicalData,
                   let app = NSRunningApplication(processIdentifier: pid) else { return false }
             return app.terminate()
@@ -187,7 +206,8 @@ actor NativeAdapter {
         defer { withExtendedLifetime(lock) {} }
         guard await inspect(profile: profile).state == .closed else { throw ProviderRPCError.busy }
         let runtime = try ProfileRuntimePaths.prepare(profile)
-        let result = try await ProcessRunner.run(executable: URL(fileURLWithPath: profile.appPath).appendingPathComponent("Contents/Resources/codex").path,
+        guard let executable = ProviderCLI.executableURL(in: profile.appPath) else { throw ProviderRPCError.unavailable }
+        let result = try await ProcessRunner.run(executable: executable.path,
             arguments: ["login", "--with-api-key"], environment: ProcessRunner.profileEnvironment(home: runtime.home),
             stdin: Data((trimmed + "\n").utf8), timeout: 30, maximumOutputBytes: 4096)
         guard result.exitCode == 0 else { throw DeckError.message("The provider could not save this API login. The key was not logged by Profile Deck.") }
@@ -262,13 +282,15 @@ actor NativeAdapter {
         return canonical(url.path)
     }
 
+    nonisolated private static func matchesExecutable(_ executable: String, profile: Profile, original: String) -> Bool {
+        executable == original || NamedClientBundle.contains(executable: executable, for: profile, originalExecutable: original)
+    }
+
     nonisolated static func readIdentity(pid: Int32) -> NativeProcessIdentity? {
         var before = proc_bsdinfo()
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &before, Int32(MemoryLayout<proc_bsdinfo>.size)) == Int32(MemoryLayout<proc_bsdinfo>.size),
               before.pbi_uid == getuid() else { return nil }
-        // PROC_PIDPATHINFO_MAXSIZE is (4 * MAXPATHLEN), a C macro Swift cannot import.
-        var executable = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        guard proc_pidpath(pid, &executable, UInt32(executable.count)) > 0 else { return nil }
+        guard let executable = readExecutablePath(pid: pid) else { return nil }
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4, size <= 4_194_304 else { return nil }
         var bytes = [UInt8](repeating: 0, count: size)
@@ -278,7 +300,14 @@ actor NativeAdapter {
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &after, Int32(MemoryLayout<proc_bsdinfo>.size)) == Int32(MemoryLayout<proc_bsdinfo>.size),
               before.pbi_start_tvsec == after.pbi_start_tvsec, before.pbi_start_tvusec == after.pbi_start_tvusec else { return nil }
         return NativeProcessIdentity(pid: pid, start: "\(before.pbi_start_tvsec).\(before.pbi_start_tvusec)",
-            executable: canonical(String(decoding: executable.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)), home: paths.home, data: paths.data)
+            executable: executable, home: paths.home, data: paths.data)
+    }
+
+    nonisolated private static func readExecutablePath(pid: Int32) -> String? {
+        // PROC_PIDPATHINFO_MAXSIZE is (4 * MAXPATHLEN), a C macro Swift cannot import.
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
+        return canonical(String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
     }
 
     /// Parse only the two isolation settings; credentials and other environment values are discarded.

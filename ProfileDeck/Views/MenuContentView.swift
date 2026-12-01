@@ -12,6 +12,7 @@ struct MenuContentView: View {
     @State private var screenHeight: CGFloat = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }?.visibleFrame.height ?? 700
     @State private var headerHeight: CGFloat = 58
     @State private var footerHeight: CGFloat = 32
+    @State private var tabsInDock = false
     private var profiles: [Profile] {
         let current = Dictionary(uniqueKeysWithValues: model.deck.profiles.map { ($0.id, $0) })
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -51,7 +52,9 @@ struct MenuContentView: View {
             ScrollViewReader { scroll in
                 Group {
                     if profiles.isEmpty {
-                        Text(profileOrder.isEmpty ? "Add profiles in the manager to get started." : "No matching profiles")
+                        Text(model.storageFailure != nil ? "Profile storage unavailable. Open manager for details." :
+                             !model.registryLoaded ? "Loading saved profiles…" :
+                             profileOrder.isEmpty ? "Add profiles in the manager to get started." : "No matching profiles")
                             .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 64)
                     } else if naturalHeight > listHeight {
                         ScrollView { rows }.frame(height: listHeight)
@@ -69,6 +72,9 @@ struct MenuContentView: View {
         .fixedSize(horizontal: false, vertical: true)
         .background(MenuScreenReader(context: menuWindow, onScreenHeight: { screenHeight = $0 }, onPresent: prepareForPresentation))
         .onAppear(perform: prepareForPresentation)
+        .onChange(of: model.deck.profiles.map(\.id)) {
+            profileOrder = DeckLogic.manuallyOrdered(model.deck.profiles).filter { !$0.hidden }.map(\.id)
+        }
         .onChange(of: search) { selectedID = profiles.first?.id }
         .onChange(of: profiles.map(\.id)) { if !profiles.contains(where: { $0.id == selectedID }) { selectedID = profiles.first?.id } }
         .onExitCommand { menuWindow.dismiss() }
@@ -97,7 +103,7 @@ struct MenuContentView: View {
                                    showsUsage: profile.hasMenuUsagePreview(for: snapshot),
                                    spend: snapshot?.apiSpend, apiFresh: snapshot?.error == nil, meters: windows(profile), fresh: snapshot?.isFresh(at: context.date) ?? false,
                                    resetCreditStatus: resetCreditStatus(profile, now: context.date),
-                                   isOpen: model.runtime[profile.id]?.state == .open,
+                                   instanceState: model.opening.contains(profile.id) ? .launching : (model.runtime[profile.id]?.state ?? .unknown),
                                    selected: selectedID == profile.id, height: rowHeight(profile)) { activate(profile) }
                         .id(profile.id)
                         .contextMenu { UsagePreviewControls(model: model, profileID: profile.id) }
@@ -114,18 +120,20 @@ struct MenuContentView: View {
                 menuWindow.dismiss()
                 NotificationCenter.default.post(name: .deckToggleTabs, object: nil)
             } label: {
-                Label(model.deck.settings.showFloatingTabs ? "Hide tabs" : "Show tabs", systemImage: "rectangle.split.3x1")
+                Label(tabsInDock ? "Restore tabs" : (model.deck.settings.showFloatingTabs ? "Hide tabs" : "Show tabs"), systemImage: "rectangle.split.3x1")
             }
             .controlSize(.large)
-            .help(model.deck.settings.showFloatingTabs ? "Hide floating account tabs" : "Show floating account tabs")
-            .accessibilityLabel(model.deck.settings.showFloatingTabs ? "Hide floating account tabs" : "Show floating account tabs")
+            .help(tabsInDock ? "Restore floating account tabs from Dock" : (model.deck.settings.showFloatingTabs ? "Hide floating account tabs" : "Show floating account tabs"))
+            .accessibilityLabel(tabsInDock ? "Restore floating account tabs" : (model.deck.settings.showFloatingTabs ? "Hide floating account tabs" : "Show floating account tabs"))
+            .disabled(!model.registryLoaded || !model.storageAvailable)
         }
     }
     private func prepareForPresentation() {
+        tabsInDock = PanelController.tabsMinimizedToDock
         profileOrder = DeckLogic.manuallyOrdered(model.deck.profiles).filter { !$0.hidden }.map(\.id)
         search = ""; selectedID = nil
         Task { @MainActor in await Task.yield(); searchFocused = true }
-        Task { await model.refresh() }
+        Task { await model.refreshRuntime(); await model.refresh() }
     }
     private func moveSelection(_ direction: Int) {
         guard !profiles.isEmpty else { return }
@@ -218,15 +226,17 @@ private struct MenuProfileRow: View {
     var meters: [UsageWindow]
     var fresh: Bool
     var resetCreditStatus: String?
-    var isOpen: Bool
+    var instanceState: ProcessState
     var selected: Bool
     var height: CGFloat
     var activate: () -> Void
     @State private var hovering = false
+    private var isOpen: Bool { instanceState == .open }
     var body: some View {
         Button(action: activate) {
             HStack(alignment: .top, spacing: 10) {
                 ProfileGlyph(profile: profile).font(.title3).frame(width: 24)
+                    .opacity(instanceState == .closed ? 0.58 : 1)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 5) {
                         Text(short(profile.name)).font(.body.weight(.semibold)).lineLimit(1)
@@ -235,6 +245,7 @@ private struct MenuProfileRow: View {
                         Text(isOpen ? "Focus" : "Open").font(.caption).foregroundStyle(.secondary)
                         Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
                     }
+                    .opacity(instanceState == .closed ? 0.58 : 1)
                     if showsUsage {
                         VStack(alignment: .leading, spacing: 0) {
                             if let spend {
@@ -288,7 +299,7 @@ private struct MenuProfileRow: View {
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { hovering = $0 }
         .accessibilityLabel("\(isOpen ? "Focus" : "Open") \(profile.name)")
-        .accessibilityValue(accessibilitySummary)
+        .accessibilityValue((instanceState == .closed ? "Closed native instance. " : "") + accessibilitySummary)
         .help("\(profile.name) · \(profile.observedAccount ?? profile.authMode.rawValue)\n\(status)\n\(detail)")
     }
     private var accessibilitySummary: String {
