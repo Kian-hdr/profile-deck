@@ -288,6 +288,12 @@ final class NativeAdapterTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(250))
         }
         XCTAssertEqual(model.runtime[profile.id]?.state, .closed, "Workspace exit notification should reconcile the tab and menu state")
+
+        let reopened = try await adapter.open(profile: profile, namedDockCopies: true)
+        let reopenedPID = try XCTUnwrap(reopened.pid)
+        let reopenedIdentity = try XCTUnwrap(NativeAdapter.readIdentity(pid: reopenedPID))
+        try await adapter.quit(profile: profile, force: reopenedIdentity)
+        XCTAssertTrue(NativeAdapter.processHasExited(reopenedIdentity))
         try FileManager.default.removeItem(at: root)
         try FileManager.default.removeItem(at: NamedClientBundle.root.appendingPathComponent(profile.id.uuidString.lowercased()))
         try FileManager.default.removeItem(at: ProfileRuntimePaths.root.appendingPathComponent(profile.id.uuidString.lowercased()))
