@@ -55,12 +55,17 @@ struct RootView: View {
             }
             .alert("Unable to finish", isPresented: Binding(
                 get: { model.errorMessage != nil },
-                set: { if !$0 { model.errorMessage = nil } }
+                set: { if !$0 { model.dismissQuitAlert() } }
             )) {
-                if model.errorOffersAccessibility {
-                    Button("Open Accessibility Settings…") { model.openAccessibilitySettings() }
+                if let offer = model.forceQuitOffer {
+                    Button("Force Quit", role: .destructive) { model.confirmForceQuit(offer.profile, identity: offer.identity) }
+                    Button("Cancel", role: .cancel) { model.dismissQuitAlert() }
+                } else {
+                    if model.errorOffersAccessibility {
+                        Button("Open Accessibility Settings…") { model.openAccessibilitySettings() }
+                    }
+                    Button("OK") { model.errorMessage = nil }
                 }
-                Button("OK") { model.errorMessage = nil }
             } message: {
                 Text(model.errorMessage ?? "")
             }
@@ -86,8 +91,7 @@ struct RootView: View {
                     .onKeyPress(.downArrow) { selectAdjacent(1) }
                     .onKeyPress(.return) {
                         guard let profile = profiles.first(where: { $0.id == selectedProfileID }),
-                              !model.opening.contains(profile.id),
-                              model.runtime[profile.id]?.state != .launching else { return .ignored }
+                              model.processState(for: profile.id)?.isTransitioning != true else { return .ignored }
                         activate(profile)
                         return .handled
                     }
@@ -142,9 +146,9 @@ struct RootView: View {
 
     private func profileRow(_ profile: Profile) -> some View {
         let snapshot = model.deck.usage.first { $0.profileID == profile.id }
-        let state = model.runtime[profile.id]?.state
+        let state = model.processState(for: profile.id)
         let running = state == .open
-        let opening = model.opening.contains(profile.id) || state == .launching
+        let transitioning = state?.isTransitioning == true
         let actionTitle = running ? "Switch To" : "Open"
         let secondaryWidth: CGFloat = 62
         let launchWidth: CGFloat = 104
@@ -160,7 +164,7 @@ struct RootView: View {
                     .font(.title2)
                 VStack(alignment: .leading) {
                     Text(profile.name).font(.headline).lineLimit(1)
-                    processStatus(opening ? .launching : state)
+                    processStatus(state)
                 }
                 Spacer(minLength: actionsWidth + 8)
             }
@@ -171,25 +175,26 @@ struct RootView: View {
         .padding(.vertical, 6)
         .contentShape(Rectangle())
         .gesture(TapGesture(count: 2).onEnded {
-            if !opening { activate(profile) }
+            if !transitioning { activate(profile) }
         })
         .simultaneousGesture(TapGesture().onEnded {
             navigatingWithKeyboard = false
             selectedProfileID = profile.id
             listFocused = true
         })
-        .help("Double-click to \(running ? "switch to" : "open") \(profile.name)")
-        .accessibilityHint("Double-click to open this profile")
+        .help(transitioning ? state?.rawValue ?? "" : "Double-click to \(running ? "switch to" : "open") \(profile.name)")
+        .accessibilityHint(transitioning ? "" : "Double-click to open this profile")
         .accessibilityAction(named: Text(actionTitle)) {
-            if !opening { activate(profile) }
+            if !transitioning { activate(profile) }
         }
         .overlay(alignment: .topTrailing) {
             HStack(spacing: actionSpacing) {
                 rowAction("Edit", profile: profile, symbol: "pencil", width: secondaryWidth) { editingProfile = profile }
+                    .disabled(state == .closing)
                 rowAction("Quit", profile: profile, symbol: "power", width: secondaryWidth) { quittingProfile = profile }
                     .disabled(!running)
                 rowAction(actionTitle, profile: profile, symbol: "arrow.up.right", width: launchWidth) { activate(profile) }
-                    .disabled(opening)
+                    .disabled(transitioning)
             }
             .padding(.top, 9)
             .buttonStyle(.bordered)
@@ -240,12 +245,23 @@ struct RootView: View {
         model.reorderManually(moving: id, before: next, visibleIDs: profiles.map(\.id))
     }
 
-    private func processStatus(_ state: ProcessState?) -> some View {
+    @ViewBuilder private func processStatus(_ state: ProcessState?) -> some View {
+        if state == .closing {
+            HStack(spacing: 4) {
+                ProgressView().controlSize(.mini).accessibilityHidden(true)
+                Text(ProcessState.closing.rawValue).font(.caption.weight(.semibold))
+            }
+        } else {
+            steadyProcessStatus(state)
+        }
+    }
+
+    private func steadyProcessStatus(_ state: ProcessState?) -> some View {
         let symbol: String
         switch state {
         case .open: symbol = "circle.fill"
         case .closed: symbol = "circle"
-        case .launching, nil: symbol = "clock"
+        case .closing, .launching, nil: symbol = "clock"
         case .unknown: symbol = "questionmark.circle"
         case .unresponsive: symbol = "exclamationmark.circle"
         }

@@ -102,7 +102,7 @@ struct MenuContentView: View {
                                    showsUsage: profile.hasMenuUsagePreview(for: snapshot),
                                    spend: snapshot?.apiSpend, apiFresh: snapshot?.error == nil, meters: windows(profile), fresh: snapshot?.isFresh(at: context.date) ?? false,
                                    resetCreditStatus: resetCreditStatus(profile, now: context.date),
-                                   instanceState: model.opening.contains(profile.id) ? .launching : (model.runtime[profile.id]?.state ?? .unknown),
+                                   instanceState: model.processState(for: profile.id) ?? .unknown,
                                    selected: selectedID == profile.id, height: rowHeight(profile)) { activate(profile) }
                         .id(profile.id)
                         .contextMenu { UsagePreviewControls(model: model, profileID: profile.id) }
@@ -143,6 +143,7 @@ struct MenuContentView: View {
     }
     private func activateSelection() { if let profile = profiles.first(where: { $0.id == selectedID }) ?? profiles.first { activate(profile) } }
     private func activate(_ profile: Profile) {
+        guard model.processState(for: profile.id)?.isTransitioning != true else { return }
         menuWindow.dismiss()
         model.open(profile, onFailure: showManager)
     }
@@ -233,7 +234,10 @@ private struct MenuProfileRow: View {
     var height: CGFloat
     var activate: () -> Void
     @State private var hovering = false
-    private var isOpen: Bool { instanceState == .open }
+    private var action: String {
+        if instanceState.isTransitioning { return instanceState.rawValue }
+        return instanceState == .open ? "Focus" : "Open"
+    }
     var body: some View {
         Button(action: activate) {
             HStack(alignment: .top, spacing: 10) {
@@ -244,8 +248,12 @@ private struct MenuProfileRow: View {
                         Text(short(profile.name)).font(.body.weight(.semibold)).lineLimit(1)
                         if profile.favorite { Image(systemName: "star.fill").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true) }
                         Spacer(minLength: 4)
-                        Text(isOpen ? "Focus" : "Open").font(.caption).foregroundStyle(.secondary)
-                        Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+                        Text(action).font(.caption).foregroundStyle(.secondary)
+                        if instanceState == .closing {
+                            ProgressView().controlSize(.mini).accessibilityHidden(true)
+                        } else {
+                            Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+                        }
                     }
                     .opacity(instanceState == .closed ? 0.58 : 1)
                     if showsUsage {
@@ -300,7 +308,8 @@ private struct MenuProfileRow: View {
                 .background(hovering || selected ? ProfileHighlight.fill : .clear, in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { hovering = $0 }
-        .accessibilityLabel("\(isOpen ? "Focus" : "Open") \(profile.name)")
+        .disabled(instanceState.isTransitioning)
+        .accessibilityLabel("\(action) \(profile.name)")
         .accessibilityValue((instanceState == .closed ? "Closed native instance. " : "") + accessibilitySummary)
         .help("\(profile.name) · \(profile.observedAccount ?? profile.authMode.rawValue)\n\(status)\n\(detail)")
     }

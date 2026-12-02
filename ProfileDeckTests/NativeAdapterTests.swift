@@ -261,7 +261,23 @@ final class NativeAdapterTests: XCTestCase {
         XCTAssertEqual(NSRunningApplication(processIdentifier: pid)?.bundleURL?.path, named.path)
         await model.refreshRuntime()
         XCTAssertEqual(model.runtime[profile.id]?.state, .open)
-        try await adapter.quit(profile: profile)
+        let identity = try XCTUnwrap(NativeAdapter.readIdentity(pid: pid))
+        let mismatched = NativeProcessIdentity(pid: pid, start: "different-start", executable: identity.executable,
+                                              home: identity.home, data: identity.data)
+        do {
+            try await adapter.quit(profile: profile, force: mismatched)
+            XCTFail("Force Quit must reject a replacement process")
+        } catch {
+            XCTAssertFalse(NativeAdapter.processHasExited(identity))
+        }
+        model.requestQuit(profile)
+        XCTAssertEqual(model.processState(for: profile.id), .closing)
+        model.activateProfile(profile)
+        XCTAssertEqual(model.processState(for: profile.id), .closing)
+        for _ in 0..<90 where model.processState(for: profile.id) == .closing {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(NativeAdapter.processHasExited(identity))
         var closed = await adapter.inspect(profile: profile)
         for _ in 0..<20 where closed.state != .closed {
             try await Task.sleep(for: .milliseconds(250))

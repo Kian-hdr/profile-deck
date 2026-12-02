@@ -62,6 +62,8 @@ import OSLog
     @ObservationIgnored private var configuringLocalThreadLinks: Set<UUID> = []
     @ObservationIgnored private var attemptedLocalThreadLinks: Set<UUID> = []
     private(set) var opening: Set<UUID> = []
+    private(set) var closing: Set<UUID> = []
+    private(set) var forceQuitOffer: (profile: Profile, identity: NativeProcessIdentity)?
     private var activeUpdateOperations = 0
     @ObservationIgnored private var deliveringNotifications: Set<String> = []
     @ObservationIgnored let notifications = NotificationService()
@@ -70,7 +72,12 @@ import OSLog
     var storageAvailable: Bool { canSave }
     // Only companion-owned operations block replacement. Native provider tasks
     // continue independently and must never prevent or be stopped by an update.
-    var hasActiveUpdateWork: Bool { isLoading || !opening.isEmpty || activeUpdateOperations > 0 }
+    var hasActiveUpdateWork: Bool { isLoading || !opening.isEmpty || !closing.isEmpty || activeUpdateOperations > 0 }
+    func processState(for id: UUID) -> ProcessState? {
+        if closing.contains(id) { return .closing }
+        if opening.contains(id) { return .launching }
+        return runtime[id]?.state
+    }
     func beginUpdateWork() { activeUpdateOperations += 1 }
     func endUpdateWork() {
         precondition(activeUpdateOperations > 0, "Unbalanced update operation")
@@ -434,7 +441,8 @@ import OSLog
         guard !isPreparingToQuit else { return }
         guard storageAvailable else { errorMessage = "Restore the manager database before opening profiles. Existing native instances remain available independently."; onFailure?(); return }
         guard !isDemo else { errorMessage = "Demo profiles are illustrative. Open the regular app to adopt native profiles."; onFailure?(); return }
-        guard !opening.contains(profile.id) else { return }; opening.insert(profile.id)
+        guard processState(for: profile.id)?.isTransitioning != true else { return }
+        opening.insert(profile.id)
         Task { defer { opening.remove(profile.id) }
             do {
                 if profile.createdByDeck, (await native.inspect(profile: profile)).state == .closed {
@@ -475,11 +483,10 @@ import OSLog
     func activateProfile(_ profile: Profile) {
         guard !isPreparingToQuit else { return }
         guard storageAvailable, !isDemo else { return }
-        guard !opening.contains(profile.id) else { return }
+        guard processState(for: profile.id)?.isTransitioning != true else { return }
         selectedProfileID = profile.id
         guard let current = deck.profiles.first(where: { $0.id == profile.id }) else { return }
         let state = runtime[profile.id]?.state
-        guard state != .launching else { return }
         guard state == .open else { open(current); return }
         Task {
             do {
@@ -517,11 +524,40 @@ import OSLog
     }
     func focus(_ profile: Profile, windowID: Int) { guard allowLiveOperation() else { return }; Task { do { try await native.focus(profile: profile, windowID: windowID, userInitiated: true) } catch { report(error) } } }
     func requestQuit(_ profile: Profile) {
-        guard !isDemo else { return }
+        quitProfile(profile)
+    }
+    func confirmForceQuit(_ profile: Profile, identity: NativeProcessIdentity) {
+        dismissQuitAlert()
+        quitProfile(profile, force: identity)
+    }
+    func dismissQuitAlert() {
+        forceQuitOffer = nil
+        errorMessage = nil
+    }
+    private func quitProfile(_ profile: Profile, force: NativeProcessIdentity? = nil) {
+        guard !isDemo, !isPreparingToQuit, processState(for: profile.id)?.isTransitioning != true,
+              let current = deck.profiles.first(where: { $0.id == profile.id }),
+              current.canonicalHome == profile.canonicalHome, current.canonicalData == profile.canonicalData,
+              current.appPath == profile.appPath else { return }
+        closing.insert(profile.id)
         Task {
-            defer { scheduleRuntimeRecheck() }
-            do { try await native.quit(profile: profile); await refreshRuntime() }
-            catch { report(error) }
+            defer {
+                closing.remove(profile.id)
+                scheduleRuntimeRecheck()
+            }
+            do {
+                try await native.quit(profile: current, force: force)
+                await refreshRuntime()
+            } catch let pending as NativeQuitPending {
+                report(pending)
+                errorMessage = "\(current.name): \(pending.localizedDescription)"
+                forceQuitOffer = (current, pending.identity)
+                NotificationCenter.default.post(name: .deckShowManager, object: nil)
+            } catch {
+                await refreshRuntime()
+                report(error)
+                NotificationCenter.default.post(name: .deckShowManager, object: nil)
+            }
         }
     }
     @discardableResult func addProfile(name: String, authMode: AuthMode, homePath: String, dataPath: String, adoptExisting: Bool, color: String = "blue", startAtLogin: Bool = false, automaticSharing: Bool = true) async throws -> Profile {

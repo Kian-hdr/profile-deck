@@ -156,6 +156,9 @@ struct FloatingTabsView: View {
             ProfileGlyph(profile: profile).frame(width: 16)
             Text(profile.name).font(.callout).lineLimit(1).truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if presentation.state == .closing {
+                ProgressView().controlSize(.mini).accessibilityHidden(true)
+            }
             if model.deck.tasks.contains(where: { $0.profileID == profile.id && $0.unread }) {
                 Image(systemName: "circle.fill").font(.system(size: 6)).accessibilityLabel("Unread update")
             }
@@ -198,6 +201,7 @@ struct FloatingTabsView: View {
             Button("Move earlier") { model.move(profile, offset: -1) }
             Button("Move later") { model.move(profile, offset: 1) }
             Button("Open profile") { model.open(profile) }
+                .disabled(presentation.state.isTransitioning)
             if presentation.state == .open {
                 Button("Quit instance…") { quitProfile = profile }
             }
@@ -206,7 +210,7 @@ struct FloatingTabsView: View {
         }
     }
     private func presentation(for profile: Profile) -> FloatingTabPresentation {
-        FloatingTabPresentation(state: model.opening.contains(profile.id) ? .launching : (model.runtime[profile.id]?.state ?? .unknown))
+        FloatingTabPresentation(state: model.processState(for: profile.id) ?? .unknown)
     }
     private func activate(_ profile: Profile) {
         let presentation = presentation(for: profile)
@@ -222,6 +226,7 @@ struct FloatingTabPresentation: Equatable {
         case .open: "Focus"
         case .closed: "Open"
         case .launching: "Opening"
+        case .closing: "Closing"
         case .unknown, .unresponsive: "Check"
         }
     }
@@ -232,6 +237,7 @@ struct FloatingTabPresentation: Equatable {
         case .open: "Running native instance. Click to select; double-click for quit options."
         case .closed: "Confirmed closed native instance. Click to open."
         case .launching: "Opening native instance."
+        case .closing: "Closing native instance."
         case .unknown: "Native instance state could not be verified. Open the manager for details."
         case .unresponsive: "Native instance is not responding. Open the manager for details."
         }

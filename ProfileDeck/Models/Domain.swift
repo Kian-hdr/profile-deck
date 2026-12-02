@@ -1,7 +1,12 @@
 import Foundation
 
 enum AuthMode: String, Codable, CaseIterable, Sendable { case subscription = "ChatGPT", apiKey = "API key" }
-enum ProcessState: String, Codable, Sendable { case closed = "Closed", launching = "Opening", open = "Open", unknown = "Unknown", unresponsive = "Not responding" }
+enum ProcessState: String, Codable, Sendable {
+    case closed = "Closed", launching = "Opening", open = "Open", closing = "Closing…"
+    case unknown = "Unknown", unresponsive = "Not responding"
+
+    var isTransitioning: Bool { self == .launching || self == .closing }
+}
 enum HealthState: String, Codable, CaseIterable, Sendable { case shared = "Shared", pending = "Refresh needed", signIn = "Sign-in needed", unavailable = "Unavailable", conflict = "Conflict", error = "Error", unchecked = "Not checked" }
 enum TaskState: String, Codable, CaseIterable, Sendable { case running = "Running", input = "Needs input", completed = "Completed", failed = "Failed", interrupted = "Interrupted", unavailable = "Unavailable" }
 enum IntegrationKind: String, Codable, CaseIterable, Sendable { case plugin = "Plugins", mcp = "MCP servers", connector = "Connectors" }

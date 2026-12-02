@@ -11,6 +11,14 @@ struct NativeProcessIdentity: Sendable, Equatable {
     let data: String
 }
 
+struct NativeQuitPending: LocalizedError {
+    let identity: NativeProcessIdentity
+
+    var errorDescription: String? {
+        "ChatGPT is still running. Check its window for a prompt, or use Force Quit to stop this instance. Force quitting may interrupt active tasks or discard unsaved work."
+    }
+}
+
 actor NativeAdapter {
     private var opening: Set<UUID> = []
     private let billing: PromptBalanceUsage
@@ -173,25 +181,47 @@ actor NativeAdapter {
         }
     }
 
-    /// The caller presents the explicit quit confirmation. No forced termination is used.
-    func quit(profile: Profile) async throws {
+    /// Force Quit requires confirmation for the exact process that declined the normal request.
+    func quit(profile: Profile, force expectedIdentity: NativeProcessIdentity? = nil) async throws {
         let snapshot = await inspect(profile: profile)
         if snapshot.state == .closed { return }
         guard snapshot.state == .open, let pid = snapshot.pid, let start = snapshot.processStart else { throw DeckError.message(snapshot.detail) }
-        let expectedExecutable = Self.executablePath(profile)
-        let accepted = await MainActor.run {
-            guard let expectedExecutable, let identity = Self.readIdentity(pid: pid), identity.start == start,
+        let target = try await MainActor.run {
+            guard let expectedExecutable = Self.executablePath(profile),
+                  let identity = Self.readIdentity(pid: pid), identity.start == start,
                   Self.matchesExecutable(identity.executable, profile: profile, original: expectedExecutable),
                   identity.home == profile.canonicalHome, identity.data == profile.canonicalData,
-                  let app = NSRunningApplication(processIdentifier: pid) else { return false }
-            return app.terminate()
+                  expectedIdentity == nil || expectedIdentity == identity,
+                  let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else {
+                throw DeckError.message("The original instance could no longer be verified. Check its status before trying again.")
+            }
+            return (identity, expectedIdentity == nil ? app.terminate() : app.forceTerminate())
         }
-        guard accepted else { throw DeckError.message("The client did not accept the quit request. Close it in its own window.") }
-        for _ in 0..<40 {
-            try await Task.sleep(for: .milliseconds(250))
-            if Self.readIdentity(pid: pid)?.start != start { return }
+        let (identity, accepted) = target
+        let clock = ContinuousClock()
+        let deadline = clock.now + (accepted ? .seconds(expectedIdentity == nil ? 5 : 3) : .milliseconds(200))
+        repeat {
+            if Self.processHasExited(identity) {
+                let current = await inspect(profile: profile)
+                guard current.state == .closed else {
+                    throw DeckError.message("The original instance exited, but the profile may have reopened. Check its current status.")
+                }
+                return
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        } while clock.now < deadline
+        if expectedIdentity == nil { throw NativeQuitPending(identity: identity) }
+        throw DeckError.message("macOS did not confirm that the selected instance exited. Check its window or the Dock.")
+    }
+
+    nonisolated static func processHasExited(_ identity: NativeProcessIdentity) -> Bool {
+        var current = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        if proc_pidinfo(identity.pid, PROC_PIDTBSDINFO, 0, &current, size) == size {
+            return "\(current.pbi_start_tvsec).\(current.pbi_start_tvusec)" != identity.start
         }
-        throw DeckError.message("The client is still open and may need your attention. Profile Deck will not force it to quit.")
+        // Arguments and path can become unreadable before the process actually exits.
+        return Darwin.kill(identity.pid, 0) == -1 && errno == ESRCH
     }
 
     func discoverKnownProfiles() async -> [Profile] {
