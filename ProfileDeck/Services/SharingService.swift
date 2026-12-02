@@ -195,7 +195,7 @@ actor SharingService {
         do {
             guard await runtime(profile).state == .closed else { throw DeckError.message("Profile opened during preparation. Nothing was applied.") }
             try Task.checkCancellation()
-            if !changes.isEmpty { try await writeConfiguration(profile, expected: target.version, edits: changes) }
+            if !changes.isEmpty { try await writeConfiguration(profile, expected: target, edits: changes) }
             if capabilitiesOnly && links.contains(where: { URL(fileURLWithPath: $0.target).lastPathComponent == "memories" }) {
                 let checked = try await readConfiguration(profile)
                 guard Self.value(in: checked.effectiveValues ?? checked.values, key: "memories.generate_memories") == .bool(false) else {
@@ -301,7 +301,7 @@ actor SharingService {
             }
             let current = try await readConfiguration(profile)
             guard record.appliedValues.allSatisfy({ Self.equal(Self.value(in: current.values, key: $0.key), $0.value) || Self.equal(Self.value(in: current.values, key: $0.key), record.previousValues[$0.key] ?? .null) }) else { throw DeckError.message("Managed configuration changed after this transaction. Review the difference before restoring.") }
-            if !record.previousValues.isEmpty { try await writeConfiguration(profile, expected: current.version, edits: record.previousValues) }
+            if !record.previousValues.isEmpty { try await writeConfiguration(profile, expected: current, edits: record.previousValues) }
             let profileLock = try ProfileOperationLock(home: profile.canonicalHome)
             defer { withExtendedLifetime(profileLock) {} }
             guard await runtime(profile).state == .closed else { throw DeckError.message("The profile opened before link recovery. Close it and retry.") }
@@ -374,17 +374,24 @@ actor SharingService {
         var values: [String: JSONValue]
         var version: String
         var effectiveValues: [String: JSONValue]? = nil
+        var userFile: String? = nil
     }
     func readConfiguration(_ profile: Profile) async throws -> ConfigurationSnapshot {
         let response = try await rpc(profile, "config/read", .object(["includeLayers": .bool(true)]))
         guard response.object?["config"]?.object != nil else { throw DeckError.message("Provider returned no configuration.") }
-        let path = URL(fileURLWithPath: profile.canonicalHome).appendingPathComponent("config.toml").standardizedFileURL.path
         guard case .array(let layers) = response.object?["layers"],
-              let layer = layers.first(where: { $0.object?["name"]?.object?["type"]?.string == "user" && $0.object?["name"]?.object?["file"]?.string == path }),
+              let layer = layers.first(where: { layer in
+                  guard layer["name"]["type"].string == "user", let file = layer["name"]["file"].string,
+                        file.hasPrefix("/") else { return false }
+                  let url = URL(fileURLWithPath: file).standardizedFileURL
+                  return url.lastPathComponent == "config.toml" &&
+                      NativeAdapter.canonical(url.deletingLastPathComponent().path) == profile.canonicalHome
+              }),
+              let file = layer["name"]["file"].string,
               let version = layer.object?["version"]?.string else { throw DeckError.message("Provider did not expose a matching versioned user configuration. Safe writes are unavailable.") }
         // Preserve user-layer absence on recovery rather than materializing managed defaults.
         guard let userValues = layer.object?["config"]?.object else { throw DeckError.message("The provider user configuration layer has an unsupported shape. No merged defaults will be written.") }
-        return ConfigurationSnapshot(values: userValues, version: version, effectiveValues: response["config"].object)
+        return ConfigurationSnapshot(values: userValues, version: version, effectiveValues: response["config"].object, userFile: file)
     }
 
     func applyIntegrationEdit(profile: Profile, edits: [String: JSONValue], title: String,
@@ -397,7 +404,7 @@ actor SharingService {
         let previous = Dictionary(uniqueKeysWithValues: edits.keys.map { ($0, Self.value(in: current.values, key: $0)) })
         var transaction = try saveRecovery(RecoveryRecord(profile: profile, kind: "configuration", previousValues: previous, appliedValues: edits), title: title)
         do {
-            try await writeConfiguration(profile, expected: current.version, edits: edits)
+            try await writeConfiguration(profile, expected: current, edits: edits)
             let checked = try await readConfiguration(profile)
             guard edits.allSatisfy({ Self.equal(Self.value(in: checked.values, key: $0.key), $0.value) }) else { throw DeckError.message("The provider did not confirm the requested integration setting.") }
             transaction.state = .applied; transaction.detail = "Configuration saved and verified. Existing loaded tools are not terminated."
@@ -405,9 +412,10 @@ actor SharingService {
         return transaction
     }
 
-    private func writeConfiguration(_ profile: Profile, expected: String, edits: [String: JSONValue]) async throws {
+    private func writeConfiguration(_ profile: Profile, expected: ConfigurationSnapshot, edits: [String: JSONValue]) async throws {
         guard await runtime(profile).state == .closed else { throw DeckError.message("Profile is no longer closed. Apply was stopped.") }
-        _ = try await rpc(profile, "config/batchWrite", .object(["expectedVersion": .string(expected), "filePath": .string(URL(fileURLWithPath: profile.canonicalHome).appendingPathComponent("config.toml").path), "reloadUserConfig": .bool(false), "edits": .array(edits.sorted { $0.key < $1.key }.map { .object(["keyPath": .string($0.key), "value": $0.value, "mergeStrategy": .string("replace")]) })]))
+        guard let userFile = expected.userFile else { throw DeckError.message("The versioned user configuration path is unavailable.") }
+        _ = try await rpc(profile, "config/batchWrite", .object(["expectedVersion": .string(expected.version), "filePath": .string(userFile), "reloadUserConfig": .bool(false), "edits": .array(edits.sorted { $0.key < $1.key }.map { .object(["keyPath": .string($0.key), "value": $0.value, "mergeStrategy": .string("replace")]) })]))
     }
     private func pending(_ profile: Profile, _ detail: String) -> ConfigurationTransaction { ConfigurationTransaction(profileID: profile.id, title: "Shared configuration pending", detail: detail, state: .pending) }
     private struct ManagedMCPEntry: Codable, Sendable, Equatable {
