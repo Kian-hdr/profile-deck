@@ -150,6 +150,9 @@ final class NativeAdapterTests: XCTestCase {
         try plist.write(to: app.appendingPathComponent("Contents/Info.plist"))
         let profile = Profile(name: "Fixture", homePath: root.appendingPathComponent("home").path,
                               dataPath: root.appendingPathComponent("data").path, appPath: app.path)
+        try FileManager.default.createDirectory(atPath: profile.dataPath, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: profile.dataPath + "/SingletonLock",
+            withDestinationPath: "fixture-\(ProcessInfo.processInfo.processIdentifier)")
         let model = AppModel(directory: root.appendingPathComponent("manager"), demo: false)
         model.deck.profiles = [profile]
         model.runtime[profile.id] = RuntimeSnapshot(profileID: profile.id, state: .open)

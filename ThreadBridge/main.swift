@@ -79,8 +79,9 @@ private func profiles() throws -> [ProfileRecord] {
 }
 
 private func registeredCaller(in candidates: [ProfileRecord]) throws -> ProfileRecord {
-    let home = ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex"
-    guard home.hasPrefix("/") else { throw BridgeError.unregisteredCaller }
+    guard let home = ProcessInfo.processInfo.environment["CODEX_HOME"], home.hasPrefix("/") else {
+        throw BridgeError.unregisteredCaller
+    }
     let canonicalHome = ProfileProcessInspection.canonical(home)
     let matches = candidates.filter { $0.id != nil && $0.home == canonicalHome }
     guard matches.count == 1, let caller = matches.first else { throw BridgeError.unregisteredCaller }

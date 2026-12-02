@@ -147,5 +147,22 @@ final class ThreadBridgeTests: XCTestCase {
             XCTAssertTrue(detail.contains(message), detail)
             XCTAssertFalse(detail.contains("private diagnostic"))
         }
+
+        let unbound = Process(), unboundInput = Pipe(), unboundOutput = Pipe()
+        unbound.executableURL = bridge
+        environment.removeValue(forKey: "CODEX_HOME")
+        unbound.environment = environment
+        unbound.standardInput = unboundInput
+        unbound.standardOutput = unboundOutput
+        unbound.standardError = FileHandle.nullDevice
+        try unbound.run()
+        var call = try JSONSerialization.data(withJSONObject: calls[6])
+        call.append(10)
+        try unboundInput.fileHandleForWriting.write(contentsOf: call)
+        try unboundInput.fileHandleForWriting.close()
+        let rejected = unboundOutput.fileHandleForReading.readDataToEndOfFile()
+        unbound.waitUntilExit()
+        let unboundReply = try XCTUnwrap(try JSONSerialization.jsonObject(with: rejected) as? [String: Any])
+        XCTAssertEqual((unboundReply["result"] as? [String: Any])?["isError"] as? Bool, true)
     }
 }

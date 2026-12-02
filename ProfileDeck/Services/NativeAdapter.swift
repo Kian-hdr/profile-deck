@@ -73,8 +73,13 @@ actor NativeAdapter {
             // Its transient PID must not make every other profile unknown.
             let discovered = discovery.identities[pid]
             if let executable = discovered?.executable ?? ProfileProcessInspection.readExecutablePath(pid: pid),
-               !Self.matchesExecutable(executable, profile: profile, original: expectedExecutable),
-               lockPID != pid { continue }
+               !Self.matchesExecutable(executable, profile: profile, original: expectedExecutable) {
+                if lockPID == pid, let identity = discovered ?? Self.readIdentity(pid: pid),
+                   identity.home == profile.canonicalHome, identity.data == profile.canonicalData {
+                    ambiguous = true
+                }
+                continue
+            }
             guard let identity = discovered ?? Self.readIdentity(pid: pid) else {
                 if lockPID == pid || Darwin.kill(pid, 0) == 0 { ambiguous = true }
                 continue
