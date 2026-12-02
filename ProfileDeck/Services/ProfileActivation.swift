@@ -47,7 +47,7 @@ enum ProfileActivation {
             logger.info("Activation request; retry=\(retry), donor active=\(NSApp.isActive)")
             if NSApp.isActive && !retry {
                 NSApp.yieldActivation(to: app)
-                return app.activate(from: .current, options: [])
+                if app.activate(from: .current, options: []) { return true }
             }
             // Public exact-process activation is independent of the cooperative
             // donor. Never reopen by bundle ID, which could select another account.
