@@ -1,8 +1,13 @@
 # Changelog
 
-## 0.3.0 (build 49, local)
+## 0.3.0 preview (build 59)
 
-A compact profile switcher with one-click activation, nickname and color editing across the manager and switchers, usage meters and Settings in the same window, and Dock presence while the manager is open. Shared capability setup runs in the background, with per-profile provider status available through the local CLI.
+- Reworked the profile manager with an integrated Settings tab, keyboard navigation, drag ordering, and explicit Open and Closed states.
+- Added Closing feedback and exit verification for the selected client. A stalled normal quit can offer a separately confirmed Force Quit.
+- Reduced foreground switching delay when the initial AppKit activation request is rejected.
+- Separated observed API credit balance and check time from monthly spend.
+- Expanded the local MCP bridge with profile and thread discovery, inbox-based agent messaging, and exact caller binding. New profiles automatically receive the bridge.
+- Preserved per-profile sign-ins, isolated histories, and the optional floating tabs.
 
 ## Local repair (28 Sep 2026)
 

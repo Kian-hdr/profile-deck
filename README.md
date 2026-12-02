@@ -1,25 +1,51 @@
-# Profile Deck
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/README_Wordmark_Dark.svg">
+    <img src="docs/assets/README_Wordmark_Light.svg" width="300" alt="Profile Deck">
+  </picture>
+</p>
 
-<img src="Design/ProfileDeckIconPreview.png" alt="Profile Deck light icon" width="112" height="112"> <img src="Design/ProfileDeckIconPreviewDark.png" alt="Profile Deck dark icon" width="112" height="112">
+<p align="center">A native macOS companion for separate ChatGPT and Codex profiles.</p>
 
-The app icon uses a light blue default and Icon Composer's System Dark
-background for dark appearance, plus a system-generated monochrome appearance.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="Design/ProfileDeckIconPreviewDark.png">
+    <img src="Design/ProfileDeckIconPreview.png" width="96" alt="Profile Deck app icon">
+  </picture>
+</p>
 
-A native macOS companion for separate ChatGPT/Codex profiles with one shared working environment.
+<p align="center">
+  <a href="https://github.com/Kian-hdr/profile-deck/releases/download/v0.3.0/Profile-Deck-0.3.0-arm64.dmg"><img src="docs/assets/downloads/Download_macOS_Single.svg" width="240" height="48" alt="Download for macOS"></a>
+</p>
 
-Profile Deck controls the installed official client. Each account keeps independent authentication and runtime data. The companion provides a profile manager, menu-bar switcher, optional floating tabs, shared-source inspection, supported configuration operations and reviewed handoffs.
+<p align="center">
+  <a href="https://github.com/Kian-hdr/profile-deck/releases/download/v0.3.0/Profile-Deck-0.3.0-arm64.dmg">DMG for Apple silicon</a> · macOS 26+ · 0.3.0 preview (build 59)
+</p>
+
+<p align="center">
+  <a href="#install">Homebrew</a> · <a href="https://github.com/Kian-hdr/profile-deck/releases/tag/v0.3.0">Release notes</a>
+</p>
+
+Profile Deck manages separately installed official ChatGPT and Codex clients. Each profile keeps its own sign-in and runtime data. Use the manager, menu bar or floating tabs to switch profiles and see available usage.
+
+![Profile Deck manager with three demo profiles](docs/assets/screenshots/profile-manager.png)
+
+<details>
+<summary>Settings screenshot</summary>
+
+![Profile Deck Settings showing startup, appearance and floating-tab controls](docs/assets/screenshots/settings.png)
+
+</details>
 
 ## Install
 
-Profile Deck 0.2.3 (build 33) supports Apple silicon Macs running macOS 26 or
-later. Download the signed and notarized
-[Profile Deck DMG](https://github.com/Kian-hdr/profile-deck/releases/tag/v0.2.3),
-open it, and move **Profile Deck.app** to Applications. The matching Homebrew cask
-is available from the [Kian-hdr tap](https://github.com/Kian-hdr/homebrew-tap):
+Open the Developer ID-signed, notarized DMG and move **Profile Deck.app** to Applications. The [Homebrew tap](https://github.com/Kian-hdr/homebrew-apps) uses the same installer.
 
 ```sh
 brew install --cask Kian-hdr/tap/profile-deck
 ```
+
+This preview has verified core manager, keyboard, switching and local MCP workflows. Dedicated Apps and Spotlight search, full-screen window arrival, physical hover and drag animation, and hosted Gmail authorization are still under evaluation.
 
 For an agent-guided installation, copy the [setup prompt](SETUP-PROMPT.md) into
 an agent with access to your Mac. The official ChatGPT/Codex client is installed
@@ -67,7 +93,7 @@ Each account uses its own existing authorization. A provider may require an acco
 
 ## Full-screen switching
 
-Tabs follow the profile's focused/main window, preserving its full-screen state. In Settings → General → Full-screen switching, choose **Enable window access** and allow Profile Deck in macOS Accessibility settings for window targeting. With one unambiguous native window, ordinary app activation can still work without this access. With several windows, missing permission or ambiguous window identity is reported instead of claiming the requested Space arrived.
+Tabs follow the profile's focused/main window, preserving its full-screen state. In Settings → Full-screen switching, choose **Enable window access** and allow Profile Deck in macOS Accessibility settings for window targeting. With one unambiguous native window, ordinary app activation can still work without this access. With several windows, missing permission or ambiguous window identity is reported instead of claiming the requested Space arrived.
 
 Profile Deck stays in the menu bar after the manager window closes. Minimizing the strip temporarily shows a Profile Deck Dock icon; click it or choose **Restore tabs** from the menu bar to return to the same strip. Open the manager from the menu bar or the strip's green control. Floating tabs remain optional and can join other applications' full-screen Spaces. The global Mission Control Space-switching preference is never modified.
 
@@ -87,7 +113,7 @@ Profile Deck prepares its MCP server for newly registered Codex homes. A fresh C
 
 For joint work, participating agents register with `register_profile_deck_agent`, find peers with `list_profile_deck_agents`, and address a message to the selected agent ID. A recipient reads its inbox and acknowledges receipt. A sender can repeat the same request ID to check receipt without duplicating the message. Keep the per-agent key private and refresh the 15-minute lease while participating. Queued messages remain local and are available when the recipient checks its inbox.
 
-Profile Deck opens the installed official client directly by default, avoiding per-account application copies. Settings → General → Storage offers **Show profile names in the Dock** when distinct Dock labels are useful. This opt-in creates unchanged, OpenAI-signed APFS clones under Profile Deck's Application Support folder. Copies are verified against the installed client; obsolete versions are pruned after a validated cache hit or a new copy. Existing running instances retain their current Dock labels until normally closed and reopened. Turning the option off avoids future copies; existing copies remain until separately cleaned while closed. Account authentication and histories stay isolated in either mode.
+Profile Deck opens the installed official client directly by default, avoiding per-account application copies. Settings → Storage offers **Show profile names in the Dock** when distinct Dock labels are useful. This opt-in creates unchanged, OpenAI-signed APFS clones under Profile Deck's Application Support folder. Copies are verified against the installed client; obsolete versions are pruned after a validated cache hit or a new copy. Existing running instances retain their current Dock labels until normally closed and reopened. Turning the option off avoids future copies; existing copies remain until separately cleaned while closed. Account authentication and histories stay isolated in either mode.
 
 Manual order is stored once and is shared by the manager, menu and floating strip. Drag rows in the manager to set their order. Other sorts are temporary views and cannot silently rewrite the saved order; filtered drags reorder only the visible slots.
 
@@ -116,8 +142,7 @@ Portable export includes profile labels and desired integration identifiers, not
 
 ## License and distribution
 
-Profile Deck is GPL-3.0-only. Original work is copyrighted by Kian Konrad
-Tajbakhsh. See [LICENSE](LICENSE), [third-party notices](THIRD_PARTY_NOTICES),
+Profile Deck is GPL-3.0-only. Original work is copyrighted by Kian Konrad. See [LICENSE](LICENSE), [third-party notices](THIRD_PARTY_NOTICES),
 and the [dependency inventory](docs/DEPENDENCIES.md). Provider applications
 and independently installed plugins retain their own licenses. No provider
 endorsement is implied. Report security issues through
