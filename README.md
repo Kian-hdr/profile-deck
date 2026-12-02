@@ -81,6 +81,12 @@ Double-click a running profile tab to choose **Quit instance**, or use the same 
 
 A single tab click selects immediately. Keyboard focus no longer draws a second selection-looking outline around another tab.
 
+### Local agent coordination
+
+Profile Deck prepares its MCP server for newly registered Codex homes. A fresh Codex session can discover enabled profiles with `list_profile_deck_instances`, find local tasks with `list_profile_deck_threads`, and read an exact link with `read_local_thread`. Detected native clients and participating agents have separate status. An already-running client can pick up configuration changes after its normal close and reopen.
+
+For joint work, participating agents register with `register_profile_deck_agent`, find peers with `list_profile_deck_agents`, and address a message to the selected agent ID. A recipient reads its inbox and acknowledges receipt. A sender can repeat the same request ID to check receipt without duplicating the message. Keep the per-agent key private and refresh the 15-minute lease while participating. Queued messages remain local and are available when the recipient checks its inbox.
+
 Profile Deck opens the installed official client directly by default, avoiding per-account application copies. Settings → General → Storage offers **Show profile names in the Dock** when distinct Dock labels are useful. This opt-in creates unchanged, OpenAI-signed APFS clones under Profile Deck's Application Support folder. Copies are verified against the installed client; obsolete versions are pruned after a validated cache hit or a new copy. Existing running instances retain their current Dock labels until normally closed and reopened. Turning the option off avoids future copies; existing copies remain until separately cleaned while closed. Account authentication and histories stay isolated in either mode.
 
 Manual order is stored once and is shared by the manager, menu and floating strip. Drag rows in the manager to set their order. Other sorts are temporary views and cannot silently rewrite the saved order; filtered drags reorder only the visible slots.

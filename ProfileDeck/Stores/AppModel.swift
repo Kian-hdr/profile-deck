@@ -594,6 +594,7 @@ import OSLog
             throw DeckError.message(storageFailure!)
         }
         pendingLocalThreadLinkIDs.insert(profile.id)
+        scheduleRuntimeRecheck()
         queueCapabilities()
         return profile
     }
@@ -614,6 +615,7 @@ import OSLog
         invalidateAutomaticBilling(matching: profiles.map(\.name))
         if deck.world.memoryOwnerID == nil { deck.world.memoryOwnerID = proposed.first(where: { $0.canonicalHome == URL(fileURLWithPath: world.sourceHome).resolvingSymlinksInPath().path })?.id }
         deck.onboardingComplete = true; selectedProfileID = proposed.first?.id; persist(); queueCapabilities()
+        scheduleRuntimeRecheck()
     }
     func update(_ profile: Profile) {
         if opening.contains(profile.id), let current = deck.profiles.first(where: { $0.id == profile.id }), (current.homePath != profile.homePath || current.dataPath != profile.dataPath || current.authMode != profile.authMode) { errorMessage = "Wait for this profile to finish opening before changing its configuration."; return }
@@ -783,9 +785,18 @@ import OSLog
                     return
                 }
             }
+            var environment = configured?["env"]?.object ?? [:]
+            if let customHome = environment["CODEX_HOME"]?.string,
+               NativeAdapter.canonical(customHome) != current.canonicalHome {
+                pendingLocalThreadLinkIDs.remove(current.id)
+                return
+            }
             var installed = configured?["command"]?.string == executable.path
+                && environment["CODEX_HOME"]?.string == current.canonicalHome
             if !installed {
                 desired["command"] = .string(executable.path)
+                environment["CODEX_HOME"] = .string(current.canonicalHome)
+                desired["env"] = .object(environment)
                 let tx = try await shared.applyIntegrationEdit(profile: current, edits: [
                     "mcp_servers.\(key)": .object(desired)
                 ], title: "Enable local Codex thread links", expectedVersion: config.version)
