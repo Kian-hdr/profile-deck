@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     @Bindable var model: AppModel
     @State private var selectedProfileID: UUID?
+    @State private var navigatingWithKeyboard = false
     @FocusState private var listFocused: Bool
     @State private var addingProfile = false
     @State private var editingProfile: Profile?
@@ -85,7 +86,8 @@ struct RootView: View {
                     .onKeyPress(.downArrow) { selectAdjacent(1) }
                     .onKeyPress(.return) {
                         guard let profile = profiles.first(where: { $0.id == selectedProfileID }),
-                              !model.opening.contains(profile.id) else { return .ignored }
+                              !model.opening.contains(profile.id),
+                              model.runtime[profile.id]?.state != .launching else { return .ignored }
                         activate(profile)
                         return .handled
                     }
@@ -127,7 +129,9 @@ struct RootView: View {
         ForEach(profiles) { profile in
             profileRow(profile)
                 .id(profile.id)
-                .modifier(ProfileRowHighlight(selected: selectedProfileID == profile.id))
+                .modifier(ProfileRowHighlight(
+                    keyboardFocused: listFocused && navigatingWithKeyboard && selectedProfileID == profile.id
+                ))
                 .contextMenu {
                     Button("Remove Registration…", role: .destructive) {
                         removingProfile = profile
@@ -138,8 +142,9 @@ struct RootView: View {
 
     private func profileRow(_ profile: Profile) -> some View {
         let snapshot = model.deck.usage.first { $0.profileID == profile.id }
-        let running = model.runtime[profile.id]?.state == .open
-        let opening = model.opening.contains(profile.id)
+        let state = model.runtime[profile.id]?.state
+        let running = state == .open
+        let opening = model.opening.contains(profile.id) || state == .launching
         let actionTitle = running ? "Switch To" : "Open"
         let secondaryWidth: CGFloat = 62
         let launchWidth: CGFloat = 104
@@ -155,7 +160,7 @@ struct RootView: View {
                     .font(.title2)
                 VStack(alignment: .leading) {
                     Text(profile.name).font(.headline).lineLimit(1)
-                    Text(status(for: profile)).font(.caption).foregroundStyle(.secondary)
+                    processStatus(opening ? .launching : state)
                 }
                 Spacer(minLength: actionsWidth + 8)
             }
@@ -169,6 +174,7 @@ struct RootView: View {
             if !opening { activate(profile) }
         })
         .simultaneousGesture(TapGesture().onEnded {
+            navigatingWithKeyboard = false
             selectedProfileID = profile.id
             listFocused = true
         })
@@ -195,6 +201,7 @@ struct RootView: View {
     private func selectAdjacent(_ offset: Int) -> KeyPress.Result {
         let ids = profiles.map(\.id)
         guard !ids.isEmpty else { return .ignored }
+        navigatingWithKeyboard = true
         if let current = ids.firstIndex(where: { $0 == selectedProfileID }) {
             selectedProfileID = ids[min(ids.count - 1, max(0, current + offset))]
         } else {
@@ -233,9 +240,24 @@ struct RootView: View {
         model.reorderManually(moving: id, before: next, visibleIDs: profiles.map(\.id))
     }
 
-    private func status(for profile: Profile) -> String {
-        if model.opening.contains(profile.id) { return ProcessState.launching.rawValue }
-        return model.runtime[profile.id]?.state.rawValue ?? "Checking"
+    private func processStatus(_ state: ProcessState?) -> some View {
+        let symbol: String
+        switch state {
+        case .open: symbol = "circle.fill"
+        case .closed: symbol = "circle"
+        case .launching, nil: symbol = "clock"
+        case .unknown: symbol = "questionmark.circle"
+        case .unresponsive: symbol = "exclamationmark.circle"
+        }
+        let title = state == .unresponsive ? "Not Responding" : state?.rawValue ?? "Checking"
+        return Label {
+            Text(title)
+        } icon: {
+            Image(systemName: symbol)
+                .foregroundStyle(state == .open ? Color.green : Color.secondary)
+                .accessibilityHidden(true)
+        }
+        .font(.caption.weight(.semibold))
     }
 
     private func confirmation(_ profile: Binding<Profile?>) -> Binding<Bool> {
@@ -245,7 +267,7 @@ struct RootView: View {
 }
 
 private struct ProfileRowHighlight: ViewModifier {
-    let selected: Bool
+    let keyboardFocused: Bool
     @State private var hovering = false
 
     func body(content: Content) -> some View {
@@ -253,9 +275,18 @@ private struct ProfileRowHighlight: ViewModifier {
             .onHover { hovering = $0 }
             .background {
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(selected || hovering ? ProfileHighlight.fill : .clear)
+                    .fill(hovering ? ProfileHighlight.fill : .clear)
                     .padding(.horizontal, -6)
                     .allowsHitTesting(false)
+            }
+            .overlay {
+                if keyboardFocused {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                        .padding(.horizontal, -6)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
     }
 }

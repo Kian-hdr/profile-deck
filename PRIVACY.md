@@ -28,7 +28,7 @@ Optional macOS Accessibility access is used only for an explicit profile focus a
 
 A temporary official-client account reader uses the selected profile’s existing login in place. Profile Deck requests account details without forcing token refresh and reads subscription rate limits only for a reported ChatGPT login. It never submits a task to obtain usage. The provider may perform its own normal authentication maintenance. Responses and credentials are not logged. Account identity and quota timestamps remain in the manager database.
 
-An explicitly linked Prompt Balance source is read from its local SQLite cache in read-only mode. Only source labels, cost totals, dates and health/revision fields are selected. No billing keys, credential references or manual credit estimates are read. The linked totals cover the source organization’s API activity across projects, not just this profile. Credentials, usage observations and source bindings are excluded from portable exports.
+An explicitly linked Prompt Balance source is read from its local SQLite cache in read-only mode. Only source labels, cost totals, dates and health/revision fields are selected. No billing keys, credential references or manual credit estimates are read. The linked totals cover the source organization’s API activity across projects, not just this profile. The optional dashboard recorder saves the organization name, matched source, credit balance, month spend and observation time in the owner’s local Profile Deck support folder. Recording takes values from a dashboard check and requires no provider credentials. Credentials, usage observations and source bindings are excluded from portable exports.
 
 ## Software updates
 

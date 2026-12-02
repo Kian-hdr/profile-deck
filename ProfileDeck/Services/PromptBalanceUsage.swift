@@ -1,14 +1,20 @@
 import Foundation
+import CryptoKit
 import SQLite3
 
 /// Reads organization spending already collected by Prompt Balance. Never owns
 /// credentials or refreshes that app.
 actor PromptBalanceUsage {
     private let databaseURL: URL
+    private let dashboardDirectory: URL?
 
-    init(databaseURL: URL? = nil) {
+    init(databaseURL: URL? = nil, dashboardDirectory: URL? = nil) {
         self.databaseURL = databaseURL ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Prompt Balance/usage.sqlite")
+        self.dashboardDirectory = dashboardDirectory ?? (databaseURL == nil
+            ? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/Profile Deck/Billing Observations", isDirectory: true)
+            : nil)
     }
 
     func sources() throws -> [BillingSource] {
@@ -34,9 +40,7 @@ actor PromptBalanceUsage {
         }
         let settingsColumns = try columns(in: "api_account_settings")
         let spendColumns = try columns(in: "api_spend_summaries")
-        let fields = [("c", "budgetKind"), ("c", "amount"), ("c", "balanceAsOf"),
-                      ("c", "creditExpiresAt"), ("c", "checkedBalanceUSD"), ("c", "balanceCheckedAt"),
-                      ("s", "periodUSD"), ("s", "periodStart")]
+        let fields = [("c", "budgetKind"), ("c", "amount"), ("s", "periodUSD"), ("s", "periodStart")]
         let budgetFields = fields.map { alias, field in
             (alias == "c" ? settingsColumns : spendColumns).contains(field) ? "\(alias).\(field)" : "NULL"
         }.joined(separator: ", ")
@@ -63,62 +67,33 @@ actor PromptBalanceUsage {
                 throw Self.failure("The billing settings changed. Refresh this account in Prompt Balance.")
             }
             let reportedToday = sqlite3_column_int(statement, 7) == 1
-            var budgetAmount: Double?, budgetUsed: Double?, budgetDate: Date?
-            var creditRemaining: Double?, creditEstimated: Bool?
+            var budgetAmount: Double?, budgetUsed: Double?
             var kind: String?
             var budgetReason: String?
             do {
-                if sqlite3_column_type(statement, 10) == SQLITE_NULL {
-                    budgetReason = "Update Prompt Balance to read a spending budget."
-                } else {
+                if sqlite3_column_type(statement, 10) != SQLITE_NULL {
                     kind = try Self.text(statement, 10)
-                    guard ["monthly", "creditBalance"].contains(kind!) else { throw Self.failure("Unsupported budget type.") }
-                    if sqlite3_column_type(statement, 11) == SQLITE_NULL {
-                        budgetReason = "Set a budget or starting credit in Prompt Balance."
-                    } else {
+                    switch kind {
+                    case "monthly":
+                        guard sqlite3_column_type(statement, 11) != SQLITE_NULL else { break }
                         let amount = try Self.number(statement, 11)
                         guard amount > 0 else { throw Self.failure("Invalid budget amount.") }
+                        let periodUsed = try Self.number(statement, 12)
+                        let periodStart = try Self.date(statement, 13, now: now)
                         var utc = Calendar(identifier: .gregorian)
                         utc.timeZone = TimeZone(secondsFromGMT: 0)!
-                        if kind == "monthly" {
-                            let periodUsed = try Self.number(statement, 16)
-                            let periodStart = try Self.date(statement, 17, now: now)
-                            guard periodStart == utc.dateInterval(of: .month, for: now)?.start else {
-                                throw Self.failure("Refresh Prompt Balance for this month's budget.")
-                            }
-                            budgetAmount = amount; budgetUsed = max(0, periodUsed); budgetDate = fetched
-                        } else {
-                            let start = try Self.date(statement, 12, now: now)
-                            if sqlite3_column_type(statement, 13) != SQLITE_NULL {
-                                let expiry = try Self.date(statement, 13, now: .distantFuture)
-                                guard expiry > now else { throw Self.failure("Credit has expired. Update the balance in Prompt Balance.") }
-                            }
-                            var remaining: Double?
-                            if reportedToday, utc.isDate(fetched, inSameDayAs: now),
-                               (try? Self.date(statement, 17, now: now)) == start,
-                               let periodUsed = try? Self.number(statement, 16) {
-                                remaining = max(0, amount - max(0, periodUsed))
-                                creditEstimated = true
-                                budgetDate = fetched
-                            }
-                            if sqlite3_column_type(statement, 14) != SQLITE_NULL {
-                                let checked = try Self.number(statement, 14)
-                                let checkedAt = try Self.date(statement, 15, now: now)
-                                guard checked >= 0, checkedAt >= start else { throw Self.failure("Invalid checked credit balance.") }
-                                if checkedAt >= fetched || (remaining.map { checked < $0 } ?? true) {
-                                    remaining = checked; budgetDate = checkedAt
-                                    creditEstimated = false
-                                }
-                            }
-                            guard let remaining else { throw Self.failure("Credit usage is awaiting a current cost report.") }
-                            creditRemaining = remaining
-                            budgetAmount = amount; budgetUsed = max(0, amount - remaining)
+                        guard periodStart == utc.dateInterval(of: .month, for: now)?.start else {
+                            throw Self.failure("Refresh Prompt Balance for this month's budget.")
                         }
+                        budgetAmount = amount
+                        budgetUsed = max(0, periodUsed)
+                    case "creditBalance":
+                        break
+                    default:
+                        throw Self.failure("Unsupported budget type.")
                     }
                 }
             } catch {
-                budgetAmount = nil; budgetUsed = nil; budgetDate = nil
-                creditRemaining = nil; creditEstimated = nil
                 budgetReason = error.localizedDescription
             }
             guard try !Self.step(statement) else { throw Self.failure("The billing source is ambiguous.") }
@@ -136,9 +111,26 @@ actor PromptBalanceUsage {
                 fetchedAt: fetched, costsThrough: through, currentDayAvailable: sameDay && reportedToday,
                 warning: warnings.isEmpty ? nil : warnings.joined(separator: " "),
                 budgetAmountUSD: budgetAmount, budgetUsedUSD: budgetUsed,
-                creditRemainingUSD: creditRemaining, creditRemainingIsEstimated: creditEstimated, budgetKind: kind,
-                budgetAsOf: budgetDate, budgetUnavailableDetail: budgetReason)
+                dashboardBilling: dashboardReading(id: id, name: name, now: now), budgetKind: kind,
+                budgetUnavailableDetail: budgetReason)
         }
+    }
+
+    private func dashboardReading(id: String, name: String, now: Date) -> DashboardBillingReading? {
+        guard let dashboardDirectory else { return nil }
+        let filename = SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined() + ".json"
+        let url = dashboardDirectory.appendingPathComponent(filename)
+        guard let file = try? FileHandle(forReadingFrom: url),
+              let data = try? file.read(upToCount: 4097), data.count <= 4096,
+              let reading = try? JSONDecoder().decode(DashboardBillingReading.self, from: data),
+              reading.sourceID == id, reading.sourceName == name, !reading.organization.isEmpty,
+              [reading.organization, reading.organization + " API"].contains(where: {
+                  name.caseInsensitiveCompare($0) == .orderedSame
+              }),
+              reading.observedUnixSeconds >= 0, reading.observedAt <= now,
+              [reading.creditUSD, reading.monthSpendUSD].allSatisfy({ $0.isFinite && abs($0) <= 1e12 })
+        else { return nil }
+        return reading
     }
 
     private func columns(in table: String) throws -> Set<String> {

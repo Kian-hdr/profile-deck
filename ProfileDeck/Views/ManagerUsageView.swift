@@ -70,16 +70,17 @@ struct ManagerUsageView: View {
     }
 
     private func apiUsage(_ spend: APISpendSnapshot, snapshot: UsageSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let dashboardMonth = spend.dashboardMonth(at: Date())
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 16) {
                 cost("Today", value: spend.currentDayAvailable ? spend.todayUSD : nil, currency: spend.currency)
-                cost("This month", value: spend.monthUSD, currency: spend.currency)
+                cost("This month", value: dashboardMonth?.monthSpendUSD ?? spend.monthUSD, currency: spend.currency)
                 Spacer()
                 Text(spend.sourceName).foregroundStyle(.secondary).lineLimit(1)
             }
             .font(.caption)
             APIUsageMeter(spend: spend, isFresh: snapshot.error == nil && spend.warning == nil)
-            Text("Organization spend · Updated \(spend.fetchedAt.formatted(date: .abbreviated, time: .shortened))")
+            Text("Organization spend · Updated \((dashboardMonth?.observedAt ?? spend.fetchedAt).formatted(date: .abbreviated, time: .shortened))")
                 .font(.caption2).foregroundStyle(.secondary)
                 .help(spend.warning ?? snapshot.error ?? snapshot.source)
         }

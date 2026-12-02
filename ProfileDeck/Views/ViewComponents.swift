@@ -214,12 +214,19 @@ struct AllowanceMeter: View {
     }
 }
 
-/// Uses the selected source's configured budget, never subscription quota.
+/// Shows the configured monthly budget or a dated credit balance recorded from the provider dashboard.
 struct APIUsageMeter: View {
     var spend: APISpendSnapshot
     var isFresh: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
+            if spend.showsCreditBalance {
+                Text("Credit balance").font(.caption2).foregroundStyle(.secondary)
+                Text(spend.recordedCreditSummary ?? "Unavailable")
+                    .font(.caption.weight(.medium)).monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help("Last recorded balance from the OpenAI Platform dashboard.")
+            }
             if let percent = spend.budgetUsedPercent {
                 HStack {
                     Text(spend.budgetLabel).lineLimit(1)
@@ -230,12 +237,12 @@ struct APIUsageMeter: View {
                     Text(dollars).font(.caption.weight(.medium)).monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                AllowanceMeter(window: UsageWindow(id: "api-budget", usedPercent: percent), isFresh: isFresh && Date().timeIntervalSince(spend.budgetAsOf ?? spend.fetchedAt) < 900)
+                AllowanceMeter(window: UsageWindow(id: "api-budget", usedPercent: percent), isFresh: isFresh && Date().timeIntervalSince(spend.fetchedAt) < 900)
                     .accessibilityLabel(spend.budgetLabel + " usage")
-            } else {
+            } else if !spend.showsCreditBalance || spend.budgetKind == "monthly" {
                 Text(spend.budgetUnavailableReason).font(.caption2).foregroundStyle(.secondary)
                     .lineLimit(2)
             }
-        }.help(spend.budgetUsedPercent == nil ? spend.budgetUnavailableReason : spend.budgetLabel)
+        }
     }
 }

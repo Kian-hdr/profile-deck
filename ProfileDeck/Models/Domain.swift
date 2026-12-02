@@ -136,6 +136,16 @@ struct UsageWindow: Identifiable, Codable, Sendable {
     var remaining: Double { max(0, 100 - usedPercent) }
 }
 struct BillingSource: Identifiable, Sendable { var id: String; var name: String }
+struct DashboardBillingReading: Codable, Sendable {
+    let sourceID: String
+    let sourceName: String
+    let organization: String
+    let observedUnixSeconds: Double
+    let creditUSD: Double
+    let monthSpendUSD: Double
+
+    var observedAt: Date { Date(timeIntervalSince1970: observedUnixSeconds) }
+}
 struct APISpendSnapshot: Codable, Sendable {
     var sourceID: String
     var sourceName: String
@@ -148,32 +158,35 @@ struct APISpendSnapshot: Codable, Sendable {
     var currency = "USD"
     var budgetAmountUSD: Double? = nil
     var budgetUsedUSD: Double? = nil
-    var creditRemainingUSD: Double? = nil
-    var creditRemainingIsEstimated: Bool? = nil
+    var dashboardBilling: DashboardBillingReading? = nil
     var budgetKind: String? = nil
-    var budgetAsOf: Date? = nil
     var budgetUnavailableDetail: String? = nil
-    var budgetUnavailableReason: String { budgetUnavailableDetail ?? "Set a budget or starting credit in Prompt Balance." }
-    var budgetLabel: String {
-        if budgetKind == "creditBalance", let asOf = budgetAsOf {
-            return "Credit used · as of \(asOf.formatted(date: .abbreviated, time: .shortened))"
-        }
-        return budgetKind == "creditBalance" ? "Starting credit" : "Monthly budget"
+
+    var budgetUnavailableReason: String { budgetUnavailableDetail ?? "Monthly budget unavailable" }
+    var budgetLabel: String { "Monthly budget" }
+    var showsCreditBalance: Bool { budgetKind == "creditBalance" || dashboardBilling != nil }
+
+    var recordedCreditSummary: String? {
+        guard let reading = dashboardBilling else { return nil }
+        let credit = reading.creditUSD.formatted(.currency(code: currency))
+        return "\(credit) · Checked \(reading.observedAt.formatted(date: .abbreviated, time: .shortened))"
+    }
+
+    func dashboardMonth(at date: Date) -> DashboardBillingReading? {
+        guard let reading = dashboardBilling, reading.observedAt > fetchedAt, reading.observedAt <= date else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar.isDate(reading.observedAt, equalTo: date, toGranularity: .month) ? reading : nil
     }
     var budgetDollarSummary: String? {
-        guard let used = budgetUsedUSD, used.isFinite, used >= 0 else { return nil }
+        guard budgetKind == "monthly", let used = budgetUsedUSD, used.isFinite, used >= 0,
+              let amount = budgetAmountUSD, amount.isFinite, amount > 0 else { return nil }
         let style = FloatingPointFormatStyle<Double>.Currency(code: currency)
-        if budgetKind == "creditBalance" {
-            guard let remaining = creditRemainingUSD, remaining.isFinite, remaining >= 0 else { return nil }
-            let left = remaining.formatted(style)
-            return "\(used.formatted(style)) used · \(creditRemainingIsEstimated == true ? "Est. " : "")\(left) credits left"
-        }
-        guard budgetKind == "monthly", let amount = budgetAmountUSD, amount.isFinite, amount > 0 else { return nil }
         let remaining = max(0, amount - used).formatted(style)
         return "\(used.formatted(style)) spent · \(remaining) left in budget"
     }
     var budgetUsedPercent: Double? {
-        guard let amount = budgetAmountUSD, let used = budgetUsedUSD,
+        guard budgetKind == "monthly", let amount = budgetAmountUSD, let used = budgetUsedUSD,
               amount.isFinite, amount > 0, used.isFinite else { return nil }
         return min(100, max(0, used / amount * 100))
     }

@@ -156,13 +156,15 @@ struct MenuContentView: View {
         guard profile.hasMenuUsagePreview(for: snapshot) else { return ("", "") }
         if let spend = snapshot?.apiSpend {
             let today = spend.currentDayAvailable ? amount(spend.todayUSD, currency: spend.currency) : "Pending"
-            let month = amount(spend.monthUSD, currency: spend.currency)
+            let dashboardMonth = spend.dashboardMonth(at: now)
+            let month = amount(dashboardMonth?.monthSpendUSD ?? spend.monthUSD, currency: spend.currency)
             let partial = snapshot?.error != nil || spend.warning != nil ? "Partial · " : ""
             var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(secondsFromGMT: 0)!
             let dayLabel = utc.isDate(spend.fetchedAt, inSameDayAs: now) ? "today" : utcDate(spend.fetchedAt, format: "MMM d")
-            let monthLabel = utc.isDate(spend.fetchedAt, equalTo: now, toGranularity: .month) ? "month" : utcDate(spend.fetchedAt, format: "MMM yyyy")
+            let monthDate = dashboardMonth?.observedAt ?? spend.fetchedAt
+            let monthLabel = utc.isDate(monthDate, equalTo: now, toGranularity: .month) ? "month" : utcDate(monthDate, format: "MMM yyyy")
             return ("\(today) \(dayLabel) · \(month) \(monthLabel)",
-                    unread + partial + "Org spend · UTC · " + age(spend.fetchedAt, now: now))
+                    unread + partial + "Org spend · UTC · " + age(monthDate, now: now))
         }
         if (snapshot?.observedAuthMode ?? profile.verifiedAuthMode ?? profile.authMode) == .apiKey {
             return ("API spending unavailable", unread + (snapshot?.error ?? "Waiting for account usage"))
@@ -305,10 +307,15 @@ private struct MenuProfileRow: View {
     private var accessibilitySummary: String {
         var values = [status]
         if let spend {
+            if spend.showsCreditBalance {
+                values.append("Credit balance: " + (spend.recordedCreditSummary ?? "Unavailable"))
+            }
             if let percent = spend.budgetUsedPercent {
                 values.append("\(spend.budgetLabel): \(Int(percent.rounded())) percent used")
                 if let dollars = spend.budgetDollarSummary { values.append(dollars) }
-            } else { values.append(spend.budgetUnavailableReason) }
+            } else if !spend.showsCreditBalance || spend.budgetKind == "monthly" {
+                values.append(spend.budgetUnavailableReason)
+            }
         }
         values += meters.map { "\(meterTitle($0)): \(Int($0.usedPercent.rounded())) percent used" }
         if let resetCreditStatus { values.append(resetCreditStatus) }

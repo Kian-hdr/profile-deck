@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 import SQLite3
 @testable import ProfileDeck
 
@@ -180,46 +181,67 @@ final class PromptBalanceUsageTests: XCTestCase {
         let reading = try await PromptBalanceUsage(databaseURL: current).read(sourceID: "billing-1", now: now)
         XCTAssertEqual(reading.budgetUsedPercent, 25)
         XCTAssertTrue(reading.budgetDollarSummary?.contains("left in budget") == true)
-        XCTAssertNil(reading.creditRemainingUSD)
+        XCTAssertNil(reading.dashboardBilling)
         let nextMonth = try await PromptBalanceUsage(databaseURL: current).read(sourceID: "billing-1", now: now.addingTimeInterval(32 * 86400))
         XCTAssertNil(nextMonth.budgetUsedPercent)
         let encoded = try JSONEncoder().encode(legacy)
         XCTAssertNil(try JSONDecoder().decode(APISpendSnapshot.self, from: encoded).budgetUsedPercent)
     }
 
-    func testCreditCheckpointIsDatedAndExpirySuppressesBar() async throws {
-        let url = try budgetFixture(kind: "creditBalance", extra: "UPDATE api_account_settings SET checkedBalanceUSD=40, balanceCheckedAt='2026-07-02 00:00:00.000', creditExpiresAt='2026-07-04 00:00:00.000';")
+    func testRecordedCreditAndSpendingStaySeparateFromStartingAmount() async throws {
+        let url = try budgetFixture(kind: "creditBalance", extra: """
+            UPDATE api_account_settings SET amount=10000, checkedBalanceUSD=29.50,
+                balanceCheckedAt='2026-07-02 00:00:00.000', creditExpiresAt='2026-07-02 01:00:00.000';
+            UPDATE api_spend_summaries SET periodUSD=25, monthUSD=60.22;
+            """)
         defer { try? FileManager.default.removeItem(at: url) }
-        let service = PromptBalanceUsage(databaseURL: url)
-        let reading = try await service.read(sourceID: "billing-1", now: now)
-        XCTAssertEqual(reading.budgetUsedPercent, 60)
-        XCTAssertEqual(reading.budgetUsedUSD, 60)
-        XCTAssertEqual(reading.creditRemainingUSD, 40)
-        XCTAssertEqual(reading.creditRemainingIsEstimated, false)
-        XCTAssertTrue(reading.budgetDollarSummary?.contains("credits left") == true)
-        XCTAssertTrue(reading.budgetLabel.contains("as of"))
-        XCTAssertEqual(reading.budgetAsOf, Date(timeIntervalSince1970: 1_782_950_400))
-        let expired = try await service.read(sourceID: "billing-1", now: now.addingTimeInterval(86400))
-        XCTAssertNil(expired.budgetUsedPercent)
-        XCTAssertNil(expired.budgetDollarSummary)
-        XCTAssertTrue(expired.budgetUnavailableReason.contains("expired"))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let filename = SHA256.hash(data: Data("billing-1".utf8))
+            .map { String(format: "%02x", $0) }.joined() + ".json"
+        let file = directory.appendingPathComponent(filename)
+        let dashboard = DashboardBillingReading(sourceID: "billing-1", sourceName: "Example API",
+            organization: "Example", observedUnixSeconds: now.timeIntervalSince1970,
+            creditUSD: -1.21, monthSpendUSD: 65.37)
+        try JSONEncoder().encode(dashboard).write(to: file)
+        let usage = PromptBalanceUsage(databaseURL: url, dashboardDirectory: directory)
+        let reading = try await usage.read(sourceID: "billing-1", now: now)
+        XCTAssertEqual(reading.dashboardBilling?.creditUSD, -1.21)
+        XCTAssertEqual(reading.dashboardBilling?.observedAt, now)
+        XCTAssertEqual(reading.monthUSD, 60.22)
+        XCTAssertEqual(reading.dashboardMonth(at: now)?.monthSpendUSD, 65.37)
+        XCTAssertNil(reading.dashboardMonth(at: now.addingTimeInterval(31 * 86400)))
+        XCTAssertNil(reading.budgetUsedPercent)
+        XCTAssertNil(reading.budgetDollarSummary)
+        XCTAssertTrue(reading.recordedCreditSummary?.contains("Checked") == true)
+
+        let mismatched = DashboardBillingReading(sourceID: "billing-1", sourceName: "Example API",
+            organization: "Other", observedUnixSeconds: now.timeIntervalSince1970,
+            creditUSD: 100, monthSpendUSD: 42)
+        try JSONEncoder().encode(mismatched).write(to: file)
+        let rejected = try await usage.read(sourceID: "billing-1", now: now)
+        XCTAssertNil(rejected.dashboardBilling)
     }
 
-    func testCostEstimateAndCheckedBalanceWithoutPeriodTotals() async throws {
-        let estimated = try budgetFixture(kind: "creditBalance")
-        let checked = try budgetFixture(kind: "creditBalance", extra: """
-            UPDATE api_spend_summaries SET periodUSD=NULL, periodStart=NULL;
-            UPDATE api_account_settings SET checkedBalanceUSD=120, balanceCheckedAt='2026-07-02 00:00:00.000';
+    func testCreditRequiresADatedCheckAndRejectsLegacyEstimates() async throws {
+        let url = try budgetFixture(kind: "creditBalance", extra: """
+            UPDATE api_account_settings SET checkedBalanceUSD=15, balanceCheckedAt=NULL;
             """)
-        defer { try? FileManager.default.removeItem(at: estimated); try? FileManager.default.removeItem(at: checked) }
-        let estimate = try await PromptBalanceUsage(databaseURL: estimated).read(sourceID: "billing-1", now: now)
-        XCTAssertEqual(estimate.creditRemainingUSD, 75)
-        XCTAssertEqual(estimate.creditRemainingIsEstimated, true)
-        XCTAssertTrue(estimate.budgetDollarSummary?.contains("Est.") == true)
-        let checkpoint = try await PromptBalanceUsage(databaseURL: checked).read(sourceID: "billing-1", now: now)
-        XCTAssertEqual(checkpoint.creditRemainingUSD, 120)
-        XCTAssertEqual(checkpoint.creditRemainingIsEstimated, false)
-        XCTAssertEqual(checkpoint.budgetUsedUSD, 0)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let reading = try await PromptBalanceUsage(databaseURL: url).read(sourceID: "billing-1", now: now)
+        XCTAssertNil(reading.recordedCreditSummary)
+        XCTAssertNil(reading.budgetUsedPercent)
+        XCTAssertEqual(reading.monthUSD, 15.75)
+
+        let legacy = Data("""
+            {"sourceID":"billing-1","sourceName":"Example","fetchedAt":0,"currentDayAvailable":true,
+             "currency":"USD","budgetKind":"creditBalance","budgetAmountUSD":100,
+             "budgetUsedUSD":25,"creditRemainingUSD":75,"creditRemainingIsEstimated":true,"budgetAsOf":0}
+            """.utf8)
+        let cached = try JSONDecoder().decode(APISpendSnapshot.self, from: legacy)
+        XCTAssertNil(cached.recordedCreditSummary)
+        XCTAssertNil(cached.budgetUsedPercent)
     }
 
     func testInvalidBudgetKeepsCostsAndOverBudgetClampsBar() async throws {

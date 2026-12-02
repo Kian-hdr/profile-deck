@@ -112,7 +112,7 @@ final class MenuPopoverTests: XCTestCase {
         model.deck.profiles = Array(model.deck.profiles.prefix(1))
         model.deck.profiles[0].authMode = .apiKey
         let spend = APISpendSnapshot(sourceID: "fixture", sourceName: "Example API", todayUSD: 2, monthUSD: 25,
-            fetchedAt: Date(), currentDayAvailable: true, budgetAmountUSD: 100, budgetUsedUSD: 25, budgetKind: "creditBalance", budgetAsOf: Date())
+            fetchedAt: Date(), currentDayAvailable: true, budgetAmountUSD: 100, budgetUsedUSD: 25, budgetKind: "monthly")
         model.deck.usage = [UsageSnapshot(profileID: model.deck.profiles[0].id, observedAuthMode: .apiKey, apiSpend: spend)]
         let host = NSHostingView(rootView: MenuContentView(model: model))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 350), styleMask: [.borderless], backing: .buffered, defer: false)
