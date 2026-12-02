@@ -786,16 +786,24 @@ import OSLog
                 }
             }
             var environment = configured?["env"]?.object ?? [:]
+            let registry = storageDirectory.appendingPathComponent("deck.sqlite").path
             if let customHome = environment["CODEX_HOME"]?.string,
                NativeAdapter.canonical(customHome) != current.canonicalHome {
                 pendingLocalThreadLinkIDs.remove(current.id)
                 return
             }
+            if let customRegistry = environment["PROFILE_DECK_DATABASE"]?.string,
+               NativeAdapter.canonical(customRegistry) != NativeAdapter.canonical(registry) {
+                pendingLocalThreadLinkIDs.remove(current.id)
+                return
+            }
             var installed = configured?["command"]?.string == executable.path
                 && environment["CODEX_HOME"]?.string == current.canonicalHome
+                && environment["PROFILE_DECK_DATABASE"]?.string == registry
             if !installed {
                 desired["command"] = .string(executable.path)
                 environment["CODEX_HOME"] = .string(current.canonicalHome)
+                environment["PROFILE_DECK_DATABASE"] = .string(registry)
                 desired["env"] = .object(environment)
                 let tx = try await shared.applyIntegrationEdit(profile: current, edits: [
                     "mcp_servers.\(key)": .object(desired)

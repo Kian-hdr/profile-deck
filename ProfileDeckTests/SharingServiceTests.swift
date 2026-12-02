@@ -18,6 +18,31 @@ final class SharingServiceTests: XCTestCase {
         return (root, first, second, world)
     }
 
+    func testVersionedUserConfigurationAcceptsAnAliasForTheSameProfileHome() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("profile-config-alias-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: root) }
+        let home = root.appendingPathComponent("home")
+        let alias = root.appendingPathComponent("alias")
+        try files.createDirectory(at: home, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: alias, withDestinationURL: home)
+        let providerPath = alias.appendingPathComponent("config.toml").path
+        let profile = Profile(name: "Fixture", homePath: home.path, dataPath: root.appendingPathComponent("data").path)
+        let service = SharingService(rpc: { _, _, _ in
+            .object([
+                "config": .object([:]),
+                "layers": .array([.object([
+                    "name": .object(["type": .string("user"), "file": .string(providerPath)]),
+                    "version": .string("fixture-version"),
+                    "config": .object([:])
+                ])])
+            ])
+        })
+        let configuration = try await service.readConfiguration(profile)
+        XCTAssertEqual(configuration.userFile, providerPath)
+        XCTAssertEqual(configuration.version, "fixture-version")
+    }
+
     func testNewProfileBootstrapPrecedesProviderDefaultsAndIsIdempotent() async throws {
         let (root, source, originalTarget, world) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
