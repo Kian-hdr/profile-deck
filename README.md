@@ -42,7 +42,7 @@ Profile Deck manages separately installed official ChatGPT and Codex clients. Ea
 Open the Developer ID-signed, notarized DMG and move **Profile Deck.app** to Applications. The [Homebrew tap](https://github.com/Kian-hdr/homebrew-apps) uses the same installer.
 
 ```sh
-brew install --cask Kian-hdr/tap/profile-deck
+brew install --cask kian-hdr/apps/profile-deck
 ```
 
 This preview has verified core manager, keyboard, switching and local MCP workflows. Dedicated Apps and Spotlight search, full-screen window arrival, physical hover and drag animation, and hosted Gmail authorization are still under evaluation.

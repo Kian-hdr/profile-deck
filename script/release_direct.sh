@@ -41,7 +41,8 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.
 # Xcode can retain upstream ad-hoc signatures in Sparkle's helper binaries.
 # Re-sign Mach-O leaves, then nested bundles, then the outer application.
 while IFS= read -r item; do
-  if /usr/bin/file -b "$item" | /usr/bin/grep -q 'Mach-O'; then
+  description=$(/usr/bin/file -b "$item")
+  if [[ "$description" == Mach-O* ]]; then
     codesign --force --options runtime --timestamp \
       --preserve-metadata=identifier,entitlements,requirements \
       --sign "$PROFILE_DECK_SIGNING_IDENTITY" "$item" >> "$out/signing.log" 2>&1
@@ -58,6 +59,16 @@ codesign --force --options runtime --timestamp \
   --preserve-metadata=identifier,entitlements,requirements \
   --sign "$PROFILE_DECK_SIGNING_IDENTITY" "$app" >> "$out/signing.log" 2>&1
 codesign --verify --deep --strict --verbose=2 "$app" > "$out/app-signature.log" 2>&1
+updater="$app/Contents/Frameworks/Sparkle.framework/Versions/Current/Autoupdate"
+if [[ -f "$updater" ]]; then
+  for arch in $(lipo -archs "$updater"); do
+    metadata=$(codesign --display --verbose=4 --arch "$arch" "$updater" 2>&1)
+    if [[ "$metadata" != *"Authority=Developer ID Application:"* || "$metadata" != *"Timestamp="* ]]; then
+      echo "Sparkle Autoupdate lacks a timestamped Developer ID signature for $arch." >&2
+      exit 3
+    fi
+  done
+fi
 
 ditto -c -k --keepParent "$app" "$work/app-notary.zip"
 xcrun notarytool submit "$work/app-notary.zip" \

@@ -1,12 +1,12 @@
 # Install Profile Deck on my Mac
 
-Install or upgrade the current stable Profile Deck from
+Install or upgrade the Profile Deck version linked from the README at
 `https://github.com/Kian-hdr/profile-deck`. I authorize the download and local
 installation. Complete routine steps autonomously and preserve my existing
 ChatGPT/Codex applications, profile folders, credentials and histories.
 
 1. Confirm this is an Apple silicon Mac running macOS 26 or later. Check the
-   repository's latest published stable release, its requirements and its
+   repository's linked release, its preview status, requirements and its
    matching `kian-hdr/apps/profile-deck` Homebrew cask. The official
    ChatGPT/Codex app is a separate prerequisite; do not download or alter it
    as part of this installation.
@@ -41,5 +41,5 @@ ChatGPT/Codex applications, profile folders, credentials and histories.
    launch result and any checks that could not be performed. A running app
    does not prove profile switching, provider login or cross-account tool use.
 
-The first public release does not perform in-app update checks. For a later
-version, repeat the verified GitHub or Homebrew upgrade path.
+In-app updates are disabled. Repeat the verified GitHub or Homebrew upgrade
+path for later versions.
