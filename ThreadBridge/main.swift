@@ -1,17 +1,21 @@
 import Foundation
 import SQLite3
 import Darwin
+import AppKit
 
 // A local MCP server. It never writes provider configuration or a thread, and
 // intentionally exposes no tool for starting, resuming, or modifying a task.
 private struct ProfileRecord {
+    let id: UUID?
     let name: String
     let home: String
+    let data: String?
     let app: String
 }
 
 private enum BridgeError: LocalizedError {
     case invalidLink, invalidRange, unavailable, notFound, ambiguous, tooLarge, unsupported
+    case unregisteredCaller, unknownProfile, invalidThreadQuery
     var errorDescription: String? {
         switch self {
         case .invalidLink: "Use a codex://threads/<thread-id> link from a local Codex task."
@@ -21,6 +25,9 @@ private enum BridgeError: LocalizedError {
         case .ambiguous: "More than one registered profile has this thread ID. Open the original thread in its own profile."
         case .tooLarge: "The thread exceeds the local text transfer limit. Prepare a reviewed handoff or a shorter source excerpt."
         case .unsupported: "This Codex version did not return readable user and assistant messages."
+        case .unregisteredCaller: "Connect from a registered Profile Deck Codex home with local thread links enabled."
+        case .unknownProfile: "Use a profile ID returned by list_profile_deck_instances."
+        case .invalidThreadQuery: "Choose a thread limit from 1 to 50 and use only a cursor returned for this profile."
         }
     }
 }
@@ -45,11 +52,12 @@ private func threadID(_ link: String) throws -> String {
     return uuid.uuidString.lowercased()
 }
 
-private func profiles() throws -> [ProfileRecord] {
-    let path = ProcessInfo.processInfo.environment["PROFILE_DECK_DATABASE"] ??
+private let registryPath = ProcessInfo.processInfo.environment["PROFILE_DECK_DATABASE"] ??
         (NSHomeDirectory() + "/Library/Application Support/Profile Deck/deck.sqlite")
+
+private func profiles() throws -> [ProfileRecord] {
     var db: OpaquePointer?
-    guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
+    guard sqlite3_open_v2(registryPath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
           let db else { if let db { sqlite3_close(db) }; throw BridgeError.unavailable }
     defer { sqlite3_close(db) }
     sqlite3_busy_timeout(db, 75)
@@ -65,10 +73,56 @@ private func profiles() throws -> [ProfileRecord] {
         guard row["localThreadLinksEnabled"] as? Bool != false,
               let name = row["name"] as? String, let home = row["homePath"] as? String,
               let app = row["appPath"] as? String, home.hasPrefix("/"), app.hasPrefix("/") else { return nil }
-        return ProfileRecord(name: name,
-                             home: URL(fileURLWithPath: home).standardizedFileURL.resolvingSymlinksInPath().path,
-                             app: app)
+        let id = (row["id"] as? String).flatMap(UUID.init(uuidString:))
+        let data = (row["dataPath"] as? String).flatMap { $0.hasPrefix("/") ? ProfileProcessInspection.canonical($0) : nil }
+        return ProfileRecord(id: id, name: name, home: ProfileProcessInspection.canonical(home), data: data, app: app)
     }
+}
+
+private func registeredCaller(in candidates: [ProfileRecord]) throws -> ProfileRecord {
+    let home = ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex"
+    guard home.hasPrefix("/") else { throw BridgeError.unregisteredCaller }
+    let canonicalHome = ProfileProcessInspection.canonical(home)
+    let matches = candidates.filter { $0.id != nil && $0.home == canonicalHome }
+    guard matches.count == 1, let caller = matches.first else { throw BridgeError.unregisteredCaller }
+    return caller
+}
+
+private func targetProfile(_ raw: Any?, in candidates: [ProfileRecord]) throws -> ProfileRecord {
+    guard let raw = raw as? String, let id = UUID(uuidString: raw) else { throw BridgeError.unknownProfile }
+    let matches = candidates.filter { $0.id == id }
+    guard matches.count == 1, let match = matches.first else { throw BridgeError.unknownProfile }
+    return match
+}
+
+@MainActor private func instanceList() throws -> [String: Any] {
+    let candidates = try profiles()
+    let caller = try registeredCaller(in: candidates)
+    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").filter { !$0.isTerminated }
+    let identities = apps.compactMap { ProfileProcessInspection.readIdentity(pid: $0.processIdentifier) }
+    let namedClients = URL(fileURLWithPath: registryPath).deletingLastPathComponent().appendingPathComponent("Named Clients")
+    let records: [[String: Any]] = candidates.compactMap { profile in
+        guard let id = profile.id else { return nil }
+        var state = "unverified"
+        if let data = profile.data, let bundle = Bundle(path: profile.app), bundle.bundleIdentifier == "com.openai.codex",
+           let executable = bundle.executableURL {
+            let original = ProfileProcessInspection.canonical(executable.path)
+            let copies = ProfileProcessInspection.canonical(namedClients.appendingPathComponent(id.uuidString.lowercased()).path)
+            let matches = identities.filter { identity in
+                guard identity.home == profile.home, identity.data == data else { return false }
+                if identity.executable == original { return true }
+                let path = URL(fileURLWithPath: identity.executable)
+                let candidate = path.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                return path.lastPathComponent == executable.lastPathComponent && candidate.pathExtension == "app" &&
+                    candidate.deletingLastPathComponent().deletingLastPathComponent().path == copies
+            }
+            if matches.count == 1 { state = "running" }
+            else if matches.isEmpty && identities.count == apps.count { state = "not_observed" }
+        }
+        return ["profileId": id.uuidString.lowercased(), "name": profile.name,
+                "isCurrentProfile": id == caller.id, "nativeClient": state]
+    }
+    return ["instances": records]
 }
 
 // The on-disk index is an optional routing hint. A missing index or unfamiliar
@@ -93,7 +147,8 @@ private func hasIndexedThread(_ id: String, in profile: ProfileRecord) -> Bool {
     return sqlite3_step(statement) == SQLITE_ROW
 }
 
-private func requestThread(_ id: String, from profile: ProfileRecord, deadline: TimeInterval) throws -> [String: Any]? {
+private func requestProvider(_ method: String, params: [String: Any], from profile: ProfileRecord,
+                             deadline: TimeInterval) throws -> [String: Any]? {
     let bundle = URL(fileURLWithPath: profile.app)
     guard Bundle(url: bundle)?.bundleIdentifier == "com.openai.codex" else { throw BridgeError.unavailable }
     guard let executable = ProviderCLI.executableURL(in: profile.app) else { throw BridgeError.unavailable }
@@ -131,7 +186,7 @@ private func requestThread(_ id: String, from profile: ProfileRecord, deadline: 
         "capabilities": ["experimentalApi": false]
     ]])
     try send(["method": "initialized"])
-    try send(["id": 2, "method": "thread/read", "params": ["threadId": id, "includeTurns": true]])
+    try send(["id": 2, "method": method, "params": params])
     let fd = output.fileHandleForReading.fileDescriptor
     _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
     var buffer = Data(), chunk = [UInt8](repeating: 0, count: 32768)
@@ -142,13 +197,11 @@ private func requestThread(_ id: String, from profile: ProfileRecord, deadline: 
             guard (response["id"] as? Int) == 2 else { continue }
             if let error = response["error"] as? [String: Any] {
                 let message = (error["message"] as? String ?? "").lowercased()
-                if message.contains("thread not loaded") || message.contains("thread not found") { return nil }
+                if method == "thread/read", message.contains("thread not loaded") || message.contains("thread not found") { return nil }
                 throw BridgeError.unavailable
             }
-            guard let thread = (response["result"] as? [String: Any])?["thread"] as? [String: Any] else {
-                throw BridgeError.unsupported
-            }
-            return thread
+            guard let result = response["result"] as? [String: Any] else { throw BridgeError.unsupported }
+            return result
         }
         let count = Darwin.read(fd, &chunk, chunk.count)
         if count > 0 {
@@ -159,6 +212,38 @@ private func requestThread(_ id: String, from profile: ProfileRecord, deadline: 
         else { throw BridgeError.unavailable }
     }
     throw BridgeError.unavailable
+}
+
+private func listThreads(_ arguments: [String: Any]) throws -> [String: Any] {
+    let candidates = try profiles()
+    _ = try registeredCaller(in: candidates)
+    let profile = try targetProfile(arguments["profile_id"], in: candidates)
+    let limit = arguments["limit"] as? Int ?? 20
+    guard (1...50).contains(limit) else { throw BridgeError.invalidThreadQuery }
+    var params: [String: Any] = ["limit": limit, "currentAccountOnly": true, "useStateDbOnly": true, "sortKey": "updated_at"]
+    if let cursor = arguments["cursor"] {
+        guard let cursor = cursor as? String, cursor.utf8.count <= 4_096 else { throw BridgeError.invalidThreadQuery }
+        params["cursor"] = cursor
+    }
+    if let query = arguments["query"] {
+        guard let query = query as? String, !query.isEmpty, query.utf8.count <= 256 else { throw BridgeError.invalidThreadQuery }
+        params["searchTerm"] = query
+    }
+    if let archived = arguments["archived"] as? Bool { params["archived"] = archived }
+    let deadline = ProcessInfo.processInfo.systemUptime + 8
+    guard let result = try requestProvider("thread/list", params: params, from: profile, deadline: deadline),
+          let threads = result["data"] as? [[String: Any]] else { throw BridgeError.unsupported }
+    let records: [[String: Any]] = threads.prefix(limit).compactMap { thread in
+        guard let raw = thread["id"] as? String, let id = UUID(uuidString: raw) else { return nil }
+        let link = "codex://threads/" + id.uuidString.lowercased()
+        var entry: [String: Any] = ["url": link]
+        if let name = thread["name"] as? String, !name.isEmpty { entry["title"] = String(name.prefix(240)) }
+        if let updated = thread["updatedAt"] as? NSNumber { entry["updatedAt"] = updated }
+        return entry
+    }
+    var response: [String: Any] = ["profileId": profile.id?.uuidString.lowercased() ?? "", "threads": records]
+    if let cursor = result["nextCursor"] as? String, cursor.utf8.count <= 4_096 { response["nextCursor"] = cursor }
+    return response
 }
 
 private func transcript(_ thread: [String: Any], id: String, name: String) throws -> String {
@@ -205,7 +290,13 @@ private func read(link: String) throws -> String {
         guard now < deadline else { throw BridgeError.unavailable }
         let allowance: TimeInterval = indexed.first?.home == profile.home ? 8 : 3
         let thread: [String: Any]?
-        do { thread = try requestThread(id, from: profile, deadline: min(deadline, now + allowance)) }
+        do {
+            if let result = try requestProvider("thread/read", params: ["threadId": id, "includeTurns": true],
+                                                from: profile, deadline: min(deadline, now + allowance)) {
+                guard let value = result["thread"] as? [String: Any] else { throw BridgeError.unsupported }
+                thread = value
+            } else { thread = nil }
+        }
         catch BridgeError.tooLarge { throw BridgeError.tooLarge }
         catch { hadUnavailableReader = true; continue }
         if let thread { return try transcript(thread, id: id, name: profile.name) }
@@ -220,6 +311,61 @@ private func respond(_ id: Any, result: [String: Any]) {
     FileHandle.standardOutput.write(data)
 }
 
+private let readOnlyAnnotations = ["readOnlyHint": true, "destructiveHint": false,
+                                   "idempotentHint": true, "openWorldHint": false]
+
+private let instanceTool: [String: Any] = [
+    "name": "list_profile_deck_instances",
+    "description": "Identify your Profile Deck profile and its enabled peers. Reports observed native client presence separately from agent or task activity.",
+    "annotations": readOnlyAnnotations,
+    "inputSchema": ["type": "object", "properties": [:], "additionalProperties": false]
+]
+
+private let threadListTool: [String: Any] = [
+    "name": "list_profile_deck_threads",
+    "description": "Find local Codex threads in an enabled Profile Deck profile. Use the returned URL with read_local_thread. Results are local history, not a live-task inventory.",
+    "annotations": readOnlyAnnotations,
+    "inputSchema": [
+        "type": "object", "required": ["profile_id"], "additionalProperties": false,
+        "properties": [
+            "profile_id": ["type": "string", "format": "uuid"],
+            "limit": ["type": "integer", "minimum": 1, "maximum": 50],
+            "cursor": ["type": "string", "maxLength": 4096],
+            "query": ["type": "string", "minLength": 1, "maxLength": 256],
+            "archived": ["type": "boolean"]
+        ]
+    ]
+]
+
+private let threadReadTool: [String: Any] = [
+    "name": "read_local_thread",
+    "description": "Use when the user pastes a codex://threads/... link to reference another task, including when the current profile cannot find it. Reads user and assistant text from enabled local Profile Deck instances. Follow the returned next offset for long threads.",
+    "annotations": readOnlyAnnotations,
+    "inputSchema": ["type": "object", "properties": [
+        "url": ["type": "string", "description": "codex://threads/<thread-id> link"],
+        "offset": ["type": "integer", "minimum": 0, "description": "Character offset, default 0"],
+        "limit": ["type": "integer", "minimum": 1, "maximum": 80000, "description": "Maximum characters returned, default 80000"]
+    ], "required": ["url"]]
+]
+
+private func structuredResult(_ content: [String: Any]) throws -> [String: Any] {
+    let data = try JSONSerialization.data(withJSONObject: content, options: [.sortedKeys, .withoutEscapingSlashes])
+    return ["structuredContent": content, "content": [["type": "text", "text": String(decoding: data, as: UTF8.self)]]]
+}
+
+private func readThreadResult(_ arguments: [String: Any]) throws -> [String: Any] {
+    let url = arguments["url"] as? String ?? ""
+    let offset = arguments["offset"] as? Int ?? 0
+    let limit = arguments["limit"] as? Int ?? 80000
+    guard offset >= 0, (1...80000).contains(limit) else { throw BridgeError.invalidRange }
+    let full = try read(link: url)
+    guard offset <= full.count else { throw BridgeError.invalidRange }
+    let excerpt = String(full.dropFirst(offset).prefix(limit))
+    let next = offset + excerpt.count
+    let header = "Transcript characters: \(full.count). Offset: \(offset). Next offset: \(next < full.count ? String(next) : "none").\n\n"
+    return ["content": [["type": "text", "text": header + excerpt]]]
+}
+
 while let line = readLine() {
     guard let data = line.data(using: .utf8),
           let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -228,33 +374,22 @@ while let line = readLine() {
     switch method {
     case "initialize":
         respond(id, result: ["protocolVersion": "2025-06-18", "capabilities": ["tools": [:]],
-                             "serverInfo": ["name": "profile-deck-local-threads", "version": "0.2.0"]])
+                             "serverInfo": ["name": "profile-deck-local-threads", "version": "0.3.0"],
+                             "instructions": "Use list_profile_deck_instances to discover your Profile Deck account and peers. Native client presence does not establish task activity."])
     case "tools/list":
-        respond(id, result: ["tools": [[
-            "name": "read_local_thread",
-            "description": "Use when the user pastes a codex://threads/... link to reference another task, including when the current profile cannot find it. Reads user and assistant text from enabled local Profile Deck instances. Follow the returned next offset for long threads.",
-            "annotations": ["readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false],
-            "inputSchema": ["type": "object", "properties": [
-                "url": ["type": "string", "description": "codex://threads/<thread-id> link"],
-                "offset": ["type": "integer", "minimum": 0, "description": "Character offset, default 0"],
-                "limit": ["type": "integer", "minimum": 1, "maximum": 80000, "description": "Maximum characters returned, default 80000"]
-            ], "required": ["url"]]
-        ]]])
+        respond(id, result: ["tools": [threadReadTool, instanceTool, threadListTool]])
     case "tools/call":
         let params = message["params"] as? [String: Any] ?? [:]
         let arguments = params["arguments"] as? [String: Any] ?? [:]
-        let url = arguments["url"] as? String ?? ""
         do {
-            guard params["name"] as? String == "read_local_thread" else { throw BridgeError.unsupported }
-            let offset = arguments["offset"] as? Int ?? 0
-            let limit = arguments["limit"] as? Int ?? 80000
-            guard offset >= 0, (1...80000).contains(limit) else { throw BridgeError.invalidRange }
-            let full = try read(link: url)
-            guard offset <= full.count else { throw BridgeError.invalidRange }
-            let excerpt = String(full.dropFirst(offset).prefix(limit))
-            let next = offset + excerpt.count
-            let header = "Transcript characters: \(full.count). Offset: \(offset). Next offset: \(next < full.count ? String(next) : "none").\n\n"
-            respond(id, result: ["content": [["type": "text", "text": header + excerpt]]])
+            let result: [String: Any]
+            switch params["name"] as? String {
+            case "read_local_thread": result = try readThreadResult(arguments)
+            case "list_profile_deck_instances": result = try structuredResult(instanceList())
+            case "list_profile_deck_threads": result = try structuredResult(listThreads(arguments))
+            default: throw BridgeError.unsupported
+            }
+            respond(id, result: result)
         } catch {
             respond(id, result: ["isError": true, "content": [["type": "text", "text": error.localizedDescription]]])
         }

@@ -20,6 +20,9 @@ final class ThreadBridgeTests: XCTestCase {
         let id = "123e4567-e89b-12d3-a456-426614174000"
         let duplicateID = "123e4567-e89b-12d3-a456-426614174001"
         let unavailableID = "123e4567-e89b-12d3-a456-426614174002"
+        let destinationID = UUID().uuidString.lowercased()
+        let sourceID = UUID().uuidString.lowercased()
+        let disabledID = UUID().uuidString.lowercased()
         for (home, ids) in [(destination, [duplicateID]), (source, [duplicateID, id])] {
             var index: OpaquePointer?
             XCTAssertEqual(sqlite3_open(home.appendingPathComponent("state_5.sqlite").path, &index), SQLITE_OK)
@@ -33,6 +36,12 @@ final class ThreadBridgeTests: XCTestCase {
         #!/bin/sh
         while IFS= read -r message; do
           case "$message" in
+            *thread*list*)
+              if [ -f "$CODEX_HOME/source-marker" ]; then
+                printf '%s\\n' '{"id":2,"result":{"data":[{"id":"\(id)","name":"Fixture title","updatedAt":1234,"preview":"private first prompt","cwd":"/private/path"}],"nextCursor":"fixture-cursor"}}'
+              else
+                printf '%s\\n' '{"id":2,"result":{"data":[]}}'
+              fi ;;
             *thread*read*)
               case "$message" in
                 *\(unavailableID)*)
@@ -57,8 +66,10 @@ final class ThreadBridgeTests: XCTestCase {
         defer { sqlite3_close(db) }
         XCTAssertEqual(sqlite3_exec(db, "CREATE TABLE deck_state (id INTEGER PRIMARY KEY, schema_version INTEGER, payload BLOB)", nil, nil, nil), SQLITE_OK)
         let payload = try JSONSerialization.data(withJSONObject: ["profiles": [
-            ["name": "Destination", "homePath": destination.path, "appPath": app.path],
-            ["name": "Source", "homePath": source.path, "appPath": app.path]
+            ["id": destinationID, "name": "Destination", "homePath": destination.path, "appPath": app.path],
+            ["id": sourceID, "name": "Source", "homePath": source.path, "appPath": app.path],
+            ["id": disabledID, "name": "Disabled", "homePath": root.appendingPathComponent("disabled").path,
+             "appPath": app.path, "localThreadLinksEnabled": false]
         ]])
         let hex = payload.map { String(format: "%02x", $0) }.joined()
         XCTAssertEqual(sqlite3_exec(db, "INSERT INTO deck_state VALUES (1, 1, X'\(hex)')", nil, nil, nil), SQLITE_OK)
@@ -86,7 +97,15 @@ final class ThreadBridgeTests: XCTestCase {
         ].map { (callID, url) in
             ["jsonrpc": "2.0", "id": callID, "method": "tools/call",
              "params": ["name": "read_local_thread", "arguments": ["url": url]]]
-        }
+        } + [
+            ["jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": ["name": "list_profile_deck_instances"]],
+            ["jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": [
+                "name": "list_profile_deck_threads", "arguments": ["profile_id": sourceID]
+            ]],
+            ["jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": [
+                "name": "list_profile_deck_threads", "arguments": ["profile_id": disabledID]
+            ]]
+        ]
 
         for call in calls {
             var data = try JSONSerialization.data(withJSONObject: call)
@@ -107,6 +126,20 @@ final class ThreadBridgeTests: XCTestCase {
         XCTAssertFalse(text.contains("hidden reasoning"))
         XCTAssertFalse(text.contains("secret tool output"))
         XCTAssertFalse(files.fileExists(atPath: destination.appendingPathComponent("fallback-was-used").path))
+        func response(_ callID: Int) throws -> [String: Any] {
+            try XCTUnwrap(objects.compactMap { $0 }.first { $0["id"] as? Int == callID }?["result"] as? [String: Any])
+        }
+        let instances = try XCTUnwrap((response(7)["structuredContent"] as? [String: Any])?["instances"] as? [[String: Any]])
+        XCTAssertEqual(instances.compactMap { $0["name"] as? String }, ["Destination", "Source"])
+        XCTAssertEqual(instances.first?["isCurrentProfile"] as? Bool, true)
+        let listing = try XCTUnwrap(response(8)["structuredContent"] as? [String: Any])
+        let first = try XCTUnwrap((listing["threads"] as? [[String: Any]])?.first)
+        XCTAssertEqual(first["url"] as? String, "codex://threads/" + id)
+        XCTAssertEqual(first["title"] as? String, "Fixture title")
+        XCTAssertNil(first["preview"])
+        XCTAssertNil(first["cwd"])
+        XCTAssertEqual(listing["nextCursor"] as? String, "fixture-cursor")
+        XCTAssertEqual(try response(9)["isError"] as? Bool, true)
         for (callID, message) in [(4, "Use a codex://threads"), (5, "More than one registered profile"), (6, "reader is unavailable")] {
             let failure = try XCTUnwrap(objects.compactMap { $0 }.first { $0["id"] as? Int == callID }?["result"] as? [String: Any])
             XCTAssertEqual(failure["isError"] as? Bool, true)
