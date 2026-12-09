@@ -136,11 +136,6 @@ struct RootView: View {
                 .modifier(ProfileRowHighlight(
                     keyboardFocused: listFocused && navigatingWithKeyboard && selectedProfileID == profile.id
                 ))
-                .contextMenu {
-                    Button("Remove Registration…", role: .destructive) {
-                        removingProfile = profile
-                    }
-                }
         }
     }
 
@@ -201,6 +196,18 @@ struct RootView: View {
             .controlSize(.regular)
         }
         .accessibilityAddTraits(selectedProfileID == profile.id ? .isSelected : [])
+        .contextMenu {
+            Button(running ? "Switch to Profile" : "Open Profile") { activate(profile) }
+                .disabled(transitioning)
+            Button("Edit Profile…") { editingProfile = profile }
+                .disabled(state == .closing)
+            if running {
+                Button("Quit Profile…") { quittingProfile = profile }
+            }
+            Divider()
+            Button("Remove Registration…", role: .destructive) { removingProfile = profile }
+                .disabled(transitioning)
+        }
     }
 
     private func selectAdjacent(_ offset: Int) -> KeyPress.Result {

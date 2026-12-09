@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added open, switch, edit, and quit actions to the profile row context menu, with actions shown for the selected profile’s state.
 - Reduced background profile inspection work by avoiding full argument-buffer copies and scanning native windows once per refresh.
 - Build the Apple silicon release with size optimization.
 
