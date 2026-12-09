@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Reduced background profile inspection work by avoiding full argument-buffer copies and scanning native windows once per refresh.
+- Build the Apple silicon release with size optimization.
+
 ## 0.3.0 preview (build 59)
 
 - Reworked the profile manager with an integrated Settings tab, keyboard navigation, drag ordering, and explicit Open and Closed states.

@@ -20,18 +20,29 @@ actor NativeAdapter {
 
     func inspect(profile: Profile) async -> RuntimeSnapshot {
         let discovery = await discoverRunningClients()
-        return inspect(profile: profile, discovery: discovery)
+        return autoreleasepool {
+            var snapshot = inspect(profile: profile, discovery: discovery)
+            if let pid = snapshot.pid { snapshot.windows = Self.windowsByProcess(for: [pid])[pid] ?? [] }
+            return snapshot
+        }
     }
 
     func inspect(profiles: [Profile]) async -> [RuntimeSnapshot] {
+        guard !profiles.isEmpty else { return [] }
         let discovery = await discoverRunningClients()
-        return profiles.map { inspect(profile: $0, discovery: discovery) }
+        return autoreleasepool {
+            var snapshots = profiles.map { inspect(profile: $0, discovery: discovery) }
+            let windows = Self.windowsByProcess(for: Set(snapshots.compactMap(\.pid)))
+            for index in snapshots.indices {
+                if let pid = snapshots[index].pid { snapshots[index].windows = windows[pid] ?? [] }
+            }
+            return snapshots
+        }
     }
 
     private struct RunningClients {
         var pids: [Int32]
         var identities: [Int32: NativeProcessIdentity]
-        var windowEntries: [[String: Any]]
     }
 
     private func discoverRunningClients() async -> RunningClients {
@@ -41,8 +52,7 @@ actor NativeAdapter {
         let identities = Dictionary(uniqueKeysWithValues: pids.compactMap { pid in
             Self.readIdentity(pid: pid).map { (pid, $0) }
         })
-        let entries = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return RunningClients(pids: pids, identities: identities, windowEntries: entries)
+        return RunningClients(pids: pids, identities: identities)
     }
 
     private func inspect(profile: Profile, discovery: RunningClients) -> RuntimeSnapshot {
@@ -93,7 +103,6 @@ actor NativeAdapter {
             result.pid = identity.pid; result.processStart = identity.start
             result.state = .open
             result.detail = "Process identity and isolated profile paths match. Task status is unavailable."
-            result.windows = Self.windows(pid: identity.pid, entries: discovery.windowEntries)
             result.capabilities.append(Capability(id: "focus", available: true, detail: "Activate this verified process. Exact window selection is unavailable."))
         } else if matches.count > 1 || ambiguous {
             result.state = .unknown
@@ -356,12 +365,20 @@ actor NativeAdapter {
         ProfileProcessInspection.profilePaths(argumentBuffer: argumentBuffer)
     }
 
-    nonisolated private static func windows(pid: Int32, entries: [[String: Any]]) -> [NativeWindow] {
-        return entries.compactMap { entry in
-            guard (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+    nonisolated private static func windowsByProcess(for pids: Set<Int32>) -> [Int32: [NativeWindow]] {
+        guard !pids.isEmpty,
+              let entries = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return [:] }
+        var windows: [Int32: [NativeWindow]] = [:]
+        for entry in entries {
+            guard let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  pids.contains(pid),
                   (entry[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
-                  let id = (entry[kCGWindowNumber as String] as? NSNumber)?.intValue else { return nil }
-            return NativeWindow(id: id, title: entry[kCGWindowName as String] as? String ?? "Native window")
+                  let id = (entry[kCGWindowNumber as String] as? NSNumber)?.intValue else { continue }
+            windows[pid, default: []].append(NativeWindow(
+                id: id, title: entry[kCGWindowName as String] as? String ?? "Native window"
+            ))
         }
+        return windows
     }
 }

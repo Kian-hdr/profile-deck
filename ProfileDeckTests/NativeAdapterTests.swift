@@ -55,6 +55,14 @@ final class NativeAdapterTests: XCTestCase {
         XCTAssertEqual(result.data, NativeAdapter.canonical("/tmp/deck with spaces"))
     }
 
+    func testKernelEnvironmentDataPathWithoutLaunchOverride() throws {
+        let data = kernelFixture(arguments: ["app", "unrelated", "--user-data-dir"],
+                                 environment: ["CODEX_HOME=/tmp/home", "CODEX_ELECTRON_USER_DATA_PATH=/tmp/data"])
+        let result = try XCTUnwrap(NativeAdapter.profilePaths(argumentBuffer: data))
+        XCTAssertEqual(result.home, NativeAdapter.canonical("/tmp/home"))
+        XCTAssertEqual(result.data, NativeAdapter.canonical("/tmp/data"))
+    }
+
     func testMalformedKernelArgumentsFailClosed() {
         XCTAssertNil(NativeAdapter.profilePaths(argumentBuffer: Data()))
         XCTAssertNil(NativeAdapter.profilePaths(argumentBuffer: Data([255, 255, 255, 255, 0])))
