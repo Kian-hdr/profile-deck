@@ -226,25 +226,42 @@ import OSLog
             let ids = Set(profiles.map(\.id))
             capabilityChecks = capabilityChecks.filter { ids.contains($0.key) }
             await provisioning.retainProfiles(ids)
-            for profile in profiles {
-                guard !Task.isCancelled else { return }
-                guard !opening.contains(profile.id), capabilityChecks[profile.id].map({ $0.next <= Date() }) ?? true,
-                      deck.profiles.contains(where: {
-                          $0.id == profile.id && $0.homePath == profile.homePath && $0.dataPath == profile.dataPath
-                              && $0.appPath == profile.appPath && $0.automaticSharing == profile.automaticSharing
-                      }) else { continue }
+            let eligible = profiles.filter { profile in
+                !opening.contains(profile.id) && (capabilityChecks[profile.id].map { $0.next <= Date() } ?? true)
+            }
+            var portableResults: [UUID: Bool] = [:]
+            // Prepare portable project and UI preferences for every eligible
+            // closed target before slower network capability discovery.
+            for profile in eligible {
+                guard !Task.isCancelled, deck.world.revision == world.revision else { return }
+                guard canReconcile(profile) else { continue }
                 capabilityProfileID = profile.id
                 beginUpdateWork()
-                let portableComplete = await synchronizePortableProfile(profile, world: world, profiles: profiles)
-                let capabilitiesComplete = !Task.isCancelled ? await provisioning.reconcile(profile, world: world, profiles: profiles) : false
-                let complete = portableComplete && capabilitiesComplete
+                portableResults[profile.id] = await synchronizePortableProfile(profile, world: world, profiles: profiles)
+                endUpdateWork()
+                capabilityProfileID = nil
+            }
+            for profile in eligible {
+                guard !Task.isCancelled, deck.world.revision == world.revision else { return }
+                guard let portableComplete = portableResults[profile.id], canReconcile(profile) else { continue }
+                capabilityProfileID = profile.id
+                beginUpdateWork()
+                let capabilitiesComplete = await provisioning.reconcile(profile, world: world, profiles: profiles)
                 endUpdateWork()
                 capabilityProfileID = nil
                 guard !Task.isCancelled else { return }
+                let complete = portableComplete && capabilitiesComplete
                 let failures = complete ? 0 : min(5, (capabilityChecks[profile.id]?.failures ?? 0) + 1)
                 let delay = complete ? 900 : min(900, 30 * pow(2, Double(failures)))
                 capabilityChecks[profile.id] = (Date().addingTimeInterval(delay), failures)
             }
+        }
+    }
+
+    private func canReconcile(_ profile: Profile) -> Bool {
+        !opening.contains(profile.id) && deck.profiles.contains {
+            $0.id == profile.id && $0.homePath == profile.homePath && $0.dataPath == profile.dataPath
+                && $0.appPath == profile.appPath && $0.automaticSharing == profile.automaticSharing
         }
     }
 
@@ -564,23 +581,30 @@ import OSLog
         opening.insert(profile.id)
         Task { defer { opening.remove(profile.id) }
             do {
+                if let task = capabilityTask {
+                    let inspected = await native.inspect(profile: profile)
+                    if inspected.state == .closed || capabilityProfileID == profile.id {
+                        task.cancel()
+                        await task.value
+                    }
+                }
                 let profile = try await applyPendingVersion(profile)
                 if profile.createdByDeck, (await native.inspect(profile: profile)).state == .closed {
                     try await Self.prepareOwnedDirectories(profile)
-                    if let bootstrap = try await shared.prepareNewProfileSources(profile: profile, world: deck.world) {
-                        deck.transactions.append(bootstrap); persist()
-                        guard bootstrap.state == .applied else { throw DeckError.message(bootstrap.detail) }
+                    do {
+                        if let bootstrap = try await shared.prepareNewProfileSources(profile: profile, world: deck.world) {
+                            deck.transactions.append(bootstrap); persist()
+                            if bootstrap.state != .applied { portableSyncStatus[profile.id] = "Shared resources need review" }
+                        }
+                    } catch {
+                        // Independent files are preserved, and a resource-link
+                        // conflict must not prevent a native profile from opening.
+                        record("Synchronization", "Shared paths require review; existing profile files were preserved.")
                     }
                 }
                 guard let current = deck.profiles.first(where: { $0.id == profile.id }), current.canonicalHome == profile.canonicalHome, current.canonicalData == profile.canonicalData, current.appPath == profile.appPath, current.clientVersionID == profile.clientVersionID else { throw DeckError.message("The profile changed while preparing it. Open the current profile again.") }
                 if current.automaticallySharesResources, current.canonicalHome != NativeAdapter.canonical(deck.world.sourceHome),
                    (await native.inspect(profile: current)).state == .closed {
-                    // Let an already-started background operation release its
-                    // target lock before applying first-launch synchronization.
-                    if capabilityProfileID == current.id, let task = capabilityTask {
-                        task.cancel()
-                        await task.value
-                    }
                     _ = await synchronizePortableProfile(current, world: deck.world, profiles: deck.profiles)
                 }
                 if current.nativeMenuBarIconVisible != nil {
@@ -1278,6 +1302,19 @@ import OSLog
         if !adoptExisting {
             guard !FileManager.default.fileExists(atPath: profile.homePath), !FileManager.default.fileExists(atPath: profile.dataPath) else { throw DeckError.message("A selected folder already exists. Use Adopt existing to preserve its contents.") }
             try await Self.prepareOwnedDirectories(profile)
+            // Prepare missing shared links before publishing the new profile to
+            // usage readers, background provisioning or native startup. Provider
+            // helpers can otherwise create independent default skill directories.
+            let sourceHome = NativeAdapter.canonical(deck.world.sourceHome)
+            if profile.automaticallySharesResources, deck.profiles.contains(where: { $0.canonicalHome == sourceHome }) {
+                do {
+                    if let bootstrap = try await shared.prepareNewProfileSources(profile: profile, world: deck.world) {
+                        deck.transactions.append(bootstrap)
+                    }
+                } catch {
+                    portableSyncStatus[profile.id] = "Shared resources pending"
+                }
+            }
         } else {
             guard FileManager.default.fileExists(atPath: profile.homePath), FileManager.default.fileExists(atPath: profile.dataPath) else { throw DeckError.message("Both existing profile folders must be available.") }
         }

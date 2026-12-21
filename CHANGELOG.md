@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (build 75, local candidate)
+## 0.4.0 (build 76, local candidate)
 
 - Retain and verify multiple signed ChatGPT desktop builds, with bundled Codex version and editable qualification records.
 - Select Latest or a recent/typed version in Add or Edit Profile; missing verified releases download automatically. Existing profiles queue version changes until the next safe open with a same-account recovery copy; Versions shows their assignments, names and qualification.
@@ -10,7 +10,7 @@
 - Replace the retired billing-cache integration with independent OpenAI organization Costs access, per-profile Keychain authorization and timestamped verified dashboard observations.
 - Keep the version field unhighlighted on focus and after choosing a version while retaining autocomplete.
 - Add a compact MCP connection row with direct JSON copy, a native readable JSON/TOML configuration sheet, and an automatically selected registered caller.
-- Synchronize portable native project definitions, folder roots and order, themes and settings under the existing default-on synchronization switch.
+- Synchronize portable native project definitions, folder roots and order, themes and settings under the existing default-on synchronization switch; initialize new shared paths before provider startup.
 - Show remaining subscription allowance, verified purchased credits and available reset credits separately.
 - Restore MCP copy labels after two seconds, and add About and software update settings with light and dark icon renditions.
 - Prepare product-specific Sparkle signing and the signed release update metadata pipeline.
