@@ -6,6 +6,7 @@ struct MCPConnectionSettings: View {
     @State private var profileID: UUID?
     @State private var format: MCPConnectionConfiguration.Format = .json
     @State private var copied = false
+    @State private var showsPreview = false
 
     private var profiles: [Profile] {
         DeckLogic.manuallyOrdered(model.deck.profiles.filter { $0.localThreadLinksEnabled != false })
@@ -41,18 +42,10 @@ struct MCPConnectionSettings: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                ScrollView(.horizontal) {
-                    Text(configuration)
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(10)
-                }
-                .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
                 HStack {
                     Text(format == .toml
-                         ? "Add to the agent’s Codex config.toml."
-                         : "Add to the agent’s MCP configuration.")
+                         ? "Merge into the agent’s Codex config.toml."
+                         : "Merge into the agent’s MCP configuration.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -63,6 +56,16 @@ struct MCPConnectionSettings: View {
                     } label: {
                         Label(copied ? "Copied" : "Copy Configuration", systemImage: copied ? "checkmark" : "document.on.document")
                     }
+                }
+                DisclosureGroup("Configuration preview", isExpanded: $showsPreview) {
+                    ScrollView(.horizontal) {
+                        Text(configuration)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(10)
+                    }
+                    .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
                 }
                 Text("Reconnect the local agent to discover the tools. Profile Deck must be running for management requests.")
                     .font(.caption)
