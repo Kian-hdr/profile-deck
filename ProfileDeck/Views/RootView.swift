@@ -6,6 +6,7 @@ struct RootView: View {
     @State private var navigatingWithKeyboard = false
     @FocusState private var listFocused: Bool
     @State private var addingProfile = false
+    @State private var preferredVersionID: String?
     @State private var editingProfile: Profile?
     @State private var removingProfile: Profile?
     @State private var quittingProfile: Profile?
@@ -20,6 +21,12 @@ struct RootView: View {
             Tab("Profiles", systemImage: "person.crop.rectangle.stack", value: AppSection.profiles) {
                 content
             }
+            Tab("Versions", systemImage: "square.stack.3d.up", value: AppSection.versions) {
+                ClientVersionsView(model: model) { build in
+                    preferredVersionID = build.id
+                    addingProfile = true
+                }
+            }
             Tab("Settings", systemImage: "gear", value: AppSection.settings) {
                 DeckSettingsView(model: model)
             }
@@ -27,8 +34,8 @@ struct RootView: View {
         .navigationTitle("Profile Deck")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                if model.section != .settings {
-                    Button { addingProfile = true } label: {
+                if model.section == .profiles {
+                    Button { preferredVersionID = nil; addingProfile = true } label: {
                         Label("Add Profile", systemImage: "plus")
                     }
                     .help("Add Profile")
@@ -37,7 +44,7 @@ struct RootView: View {
                 }
             }
         }
-            .sheet(isPresented: $addingProfile) { ProfileEditor(model: model) }
+            .sheet(isPresented: $addingProfile, onDismiss: { preferredVersionID = nil }) { ProfileEditor(model: model, preferredVersionID: preferredVersionID) }
             .sheet(item: $editingProfile) { ProfileEditor(model: model, existing: $0) }
             .alert("Remove registration?", isPresented: confirmation($removingProfile),
                    presenting: removingProfile) { profile in
@@ -160,6 +167,7 @@ struct RootView: View {
                 VStack(alignment: .leading) {
                     Text(profile.name).font(.headline).lineLimit(1)
                     processStatus(state)
+                    if let version = model.versionLabel(for: profile) { Text(version).font(.caption2).foregroundStyle(.secondary) }
                 }
                 Spacer(minLength: actionsWidth + 8)
             }

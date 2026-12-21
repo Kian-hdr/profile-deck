@@ -137,7 +137,14 @@ actor NativeAdapter {
         defer { withExtendedLifetime(lock) {} }
         // A named outer bundle gives the Dock a profile label without changing
         // the signed OpenAI contents. The original client remains the fallback.
-        let namedBundle = namedDockCopies ? try? await NamedClientBundle.prepare(for: profile) : nil
+        let namedBundle: URL?
+        if profile.clientVersionID != nil {
+            // An old client may update its own bundle. Launch only a per-profile
+            // signed copy so the original verified version remains available.
+            namedBundle = try await NamedClientBundle.prepare(for: profile)
+        } else {
+            namedBundle = namedDockCopies ? try? await NamedClientBundle.prepare(for: profile) : nil
+        }
         let launchPath = namedBundle?.path ?? profile.appPath
         opening.insert(profile.id)
         defer { opening.remove(profile.id) }
@@ -329,6 +336,11 @@ actor NativeAdapter {
             "--verify", "--deep", "--strict", "-R", "=identifier \"com.openai.codex\" and anchor apple generic and certificate leaf[subject.OU] = \"2DC432GLL2\"", profile.appPath
         ], timeout: 20, maximumOutputBytes: 4096)
         guard result.exitCode == 0 else { throw DeckError.message("The selected client did not pass the official OpenAI signature check. Select the original installed app.") }
+        if let expected = profile.clientVersionID {
+            guard try ClientVersionLibrary.codeIdentity(URL(fileURLWithPath: profile.appPath)) == expected else {
+                throw DeckError.message("The pinned ChatGPT version has changed. Select the original verified build before opening.")
+            }
+        }
     }
 
     nonisolated static func validatePaths(_ profile: Profile) throws {

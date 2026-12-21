@@ -32,11 +32,17 @@ import AppKit
         })
         Task {
             await model.bootstrap()
+            DistributedNotificationCenter.default().addObserver(self, selector: #selector(versionRequestsAvailable), name: ClientVersionRequests.notification, object: nil)
+            await model.processVersionRequests()
             let controller = PanelController(model: model)
             panels = controller
             controller.applySettings()
             SoftwareUpdateStore.shared.configure(model: model)
         }
+    }
+
+    @objc private func versionRequestsAvailable() {
+        Task { await model.processVersionRequests() }
     }
 
     func registerManagerAction(_ action: OpenWindowAction) {

@@ -3,6 +3,7 @@ import SwiftUI
 struct ProfileEditor: View {
     var model: AppModel
     var existing: Profile?
+    var preferredVersionID: String? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var accent: ProfileAccent = .blue
@@ -10,6 +11,7 @@ struct ProfileEditor: View {
     @State private var data = ""
     @State private var adopting = false
     @State private var automaticSharing = true
+    @State private var clientVersionID: String?
     @State private var busy = false
     @State private var error: String?
     @FocusState private var nameFocused: Bool
@@ -49,6 +51,25 @@ struct ProfileEditor: View {
                     }
                 }
             }
+            if existing == nil {
+                Picker("ChatGPT version", selection: $clientVersionID) {
+                    Text("System installation").tag(String?.none)
+                    ForEach(model.clientBuilds) { build in
+                        Text("\(build.version) · \(build.qualification.rawValue)").tag(Optional(build.id))
+                    }
+                }
+                .disabled(adopting)
+                if let buildID = clientVersionID, let build = model.clientBuilds.first(where: { $0.id == buildID }) {
+                    Text("\(build.codexVersion) · build \(build.build)")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("A separate profile will preserve your existing chats and account data.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else if let existing {
+                LabeledContent("ChatGPT version", value: model.versionLabel(for: existing) ?? "System installation")
+                Text("Create a new profile to use a different build with independent chat storage.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Toggle("Automatically connect shared resources", isOn: $automaticSharing)
                 .help("Connect shared skills and eligible integrations to this profile.")
             if existing == nil {
@@ -76,12 +97,16 @@ struct ProfileEditor: View {
             }
         }
         .padding(20)
-        .frame(width: 390)
+        .frame(width: 440)
         .disabled(busy)
         .interactiveDismissDisabled(busy)
+        .task { await model.refreshClientBuilds() }
+        .onChange(of: adopting) { _, value in if value { clientVersionID = nil } }
+        .onChange(of: clientVersionID) { _, value in if value != nil { automaticSharing = false } }
         .onAppear {
+            clientVersionID = preferredVersionID
             name = existing?.name ?? ""
-            automaticSharing = existing?.automaticallySharesResources ?? true
+            automaticSharing = existing?.automaticallySharesResources ?? (preferredVersionID == nil)
             if let existing {
                 accent = ProfileAccent(rawValue: existing.color) ?? .blue
             } else {
@@ -122,7 +147,7 @@ struct ProfileEditor: View {
                 } else {
                     let profile = try await model.addProfile(name: name, authMode: .subscription,
                         homePath: adopting ? home : "", dataPath: adopting ? data : "", adoptExisting: adopting,
-                        color: accent.rawValue, automaticSharing: automaticSharing)
+                        color: accent.rawValue, automaticSharing: automaticSharing, clientVersionID: clientVersionID)
                     dismiss()
                     if profile.createdByDeck { model.open(profile) }
                 }

@@ -104,7 +104,9 @@ final class ThreadBridgeTests: XCTestCase {
             ]],
             ["jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": [
                 "name": "list_profile_deck_threads", "arguments": ["profile_id": disabledID]
-            ]]
+            ]],
+            ["jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": ["name": "list_profile_deck_versions", "arguments": [:]]],
+            ["jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": ["name": "profile_deck_version_request_status", "arguments": ["request_id": UUID().uuidString]]]
         ]
 
         for call in calls {
@@ -140,6 +142,13 @@ final class ThreadBridgeTests: XCTestCase {
         XCTAssertNil(first["cwd"])
         XCTAssertEqual(listing["nextCursor"] as? String, "fixture-cursor")
         XCTAssertEqual(try response(9)["isError"] as? Bool, true)
+        let tools = try XCTUnwrap(response(2)["tools"] as? [[String: Any]])
+        let names = tools.compactMap { $0["name"] as? String }
+        XCTAssertTrue(names.contains("create_profile_deck_versioned_instance"))
+        XCTAssertTrue(names.contains("test_profile_deck_version_execution"))
+        let listedVersions = try XCTUnwrap((response(10)["structuredContent"] as? [String: Any])?["versions"] as? [[String: Any]])
+        XCTAssertTrue(listedVersions.isEmpty)
+        XCTAssertEqual(try response(11)["isError"] as? Bool, true)
         for (callID, message) in [(4, "Use a codex://threads"), (5, "More than one registered profile"), (6, "reader is unavailable")] {
             let failure = try XCTUnwrap(objects.compactMap { $0 }.first { $0["id"] as? Int == callID }?["result"] as? [String: Any])
             XCTAssertEqual(failure["isError"] as? Bool, true)

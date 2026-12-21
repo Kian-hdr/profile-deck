@@ -24,6 +24,10 @@ import OSLog
     var pendingLocalThreadLinkIDs: Set<UUID> = []
     var sharing: [UUID:SharedInspection] = [:]
     var candidates: [Profile] = []
+    var clientBuilds: [ClientBuild] = []
+    var versionProbeResults: [UUID: String] = [:]
+    @ObservationIgnored private var drainingVersionRequests = false
+    var clientVersionLibrary: ClientVersionLibrary { ClientVersionLibrary(managerDirectory: storageDirectory) }
     var shortcutError: String?
     var loginItemStatus: LoginItemStatus = .notRegistered
     var loginItemError: String?
@@ -121,6 +125,7 @@ import OSLog
            FileManager.default.isExecutableFile(atPath: bridge.path) {
             pendingLocalThreadLinkIDs = Set(deck.profiles.filter { $0.localThreadLinksEnabled == true }.map(\.id))
         }
+        await refreshClientBuilds()
         startCapabilityMonitoring()
         let newInstall = isNewInstallation
         startup = Task { [weak self] in
@@ -452,7 +457,7 @@ import OSLog
                         guard bootstrap.state == .applied else { throw DeckError.message(bootstrap.detail) }
                     }
                 }
-                guard let current = deck.profiles.first(where: { $0.id == profile.id }), current.canonicalHome == profile.canonicalHome, current.canonicalData == profile.canonicalData else { throw DeckError.message("The profile changed while preparing it. Open the current profile again.") }
+                guard let current = deck.profiles.first(where: { $0.id == profile.id }), current.canonicalHome == profile.canonicalHome, current.canonicalData == profile.canonicalData, current.appPath == profile.appPath, current.clientVersionID == profile.clientVersionID else { throw DeckError.message("The profile changed while preparing it. Open the current profile again.") }
                 if current.nativeMenuBarIconVisible != nil {
                     await applyNativeMenuBarIconPreference(for: current)
                 }
@@ -560,14 +565,149 @@ import OSLog
             }
         }
     }
-    @discardableResult func addProfile(name: String, authMode: AuthMode, homePath: String, dataPath: String, adoptExisting: Bool, color: String = "blue", startAtLogin: Bool = false, automaticSharing: Bool = true) async throws -> Profile {
+    func processVersionRequests() async {
+        guard registryLoaded, storageAvailable, !isDemo, !isPreparingToQuit, !drainingVersionRequests else { return }
+        drainingVersionRequests = true
+        defer { drainingVersionRequests = false }
+        let queue = ClientVersionRequests(managerDirectory: storageDirectory)
+        while !isPreparingToQuit {
+            let request: ClientVersionRequest
+            do { guard let next = try queue.claimNext() else { return }; request = next }
+            catch { report(error); return }
+            do {
+                guard deck.profiles.contains(where: { $0.id == request.callerID && $0.localThreadLinksEnabled != false }) else {
+                    throw DeckError.message("The originating profile is no longer registered for local operations.")
+                }
+                let profileID: UUID?
+                let detail: String
+                switch request.action {
+                case .create:
+                    guard let name = request.name, let versionID = request.versionID else { throw DeckError.message("Choose a version and profile name.") }
+                    let profile = try await addProfile(name: name, authMode: .subscription, homePath: "", dataPath: "", adoptExisting: false, automaticSharing: false, clientVersionID: versionID)
+                    profileID = profile.id; detail = "Created an isolated profile with the retained version. Use Open to start it."
+                case .open, .quit, .probe:
+                    guard let profile = deck.profiles.first(where: { $0.id == request.profileID && $0.localThreadLinksEnabled != false }) else { throw DeckError.message("The target profile is unavailable.") }
+                    profileID = profile.id
+                    switch request.action {
+                    case .open:
+                        guard !isPreparingToQuit, processState(for: profile.id)?.isTransitioning != true else { throw DeckError.message("Wait for the current profile operation to finish.") }
+                        open(profile)
+                        try await waitForVersionOperation(profile, state: .open)
+                        detail = "The native client is running with verified profile paths."
+                    case .quit:
+                        guard (await native.inspect(profile: profile)).state == .open else { throw DeckError.message("The profile is not verified running.") }
+                        requestQuit(profile)
+                        try await waitForVersionOperation(profile, state: .closed)
+                        detail = "The verified client exited normally."
+                    case .probe:
+                        detail = try await probeClientVersion(profile)
+                    case .create: throw DeckError.message("Invalid request.")
+                    }
+                }
+                try queue.finish(request, succeeded: true, detail: detail, profileID: profileID)
+            } catch {
+                try? queue.finish(request, succeeded: false, detail: error.localizedDescription)
+            }
+        }
+    }
+
+    private func waitForVersionOperation(_ profile: Profile, state: ProcessState) async throws {
+        for _ in 0..<150 {
+            try await Task.sleep(for: .milliseconds(200))
+            guard !isPreparingToQuit else { throw DeckError.message("The manager is shutting down.") }
+            let snapshot = await native.inspect(profile: profile)
+            if snapshot.state == state { return }
+            if snapshot.state == .unknown { throw DeckError.message(snapshot.detail) }
+        }
+        throw DeckError.message("The requested native process state was not verified. Inspect the client before retrying.")
+    }
+
+    func probeClientVersion(_ profile: Profile) async throws -> String {
+        try requireLiveOperation()
+        guard profile.createdByDeck, let versionID = profile.clientVersionID,
+              let registered = deck.profiles.first(where: { $0.id == profile.id }), registered.clientVersionID == versionID,
+              registered.canonicalHome == profile.canonicalHome, registered.canonicalData == profile.canonicalData,
+              (await native.inspect(profile: registered)).state == .closed else {
+            throw DeckError.message("Close a managed isolated retained-version profile before running its CLI probe.")
+        }
+        try await NativeAdapter.validateClient(profile: registered)
+        guard let cli = ProviderCLI.executableURL(in: registered.appPath) else { throw DeckError.message("The selected Codex executable is unavailable.") }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("profile-deck-probe-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let marker = UUID().uuidString
+        let result = try await ProcessRunner.run(executable: cli.path, arguments: ["--no-daemon", "-c", "approval_policy=\"never\"", "exec", "--ephemeral", "--json", "--skip-git-repo-check", "-s", "read-only", "-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=\"medium\"", "-C", root.path, "Run the read-only terminal command /usr/bin/printf '%s' '\(marker)' using a tool. Return its exact output. Do not change files."], environment: ProcessRunner.profileEnvironment(home: registered.canonicalHome), timeout: 90, maximumOutputBytes: 1_048_576)
+        let events = String(decoding: result.stdout, as: UTF8.self).split(separator: "\n").compactMap { line in
+            try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+        }
+        let commands = events.filter { ($0["type"] as? String) == "item.completed" }.compactMap { $0["item"] as? [String: Any] }.filter { ($0["type"] as? String) == "command_execution" }
+        let confirmed = commands.contains { ($0["exit_code"] as? Int) == 0 && ($0["aggregated_output"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) == marker }
+        guard result.exitCode == 0, confirmed else {
+            let detail = result.exitCode == 0 ? "The CLI returned without a verified command event." : "CLI probe failed (exit \(result.exitCode)); verify the selected profile's sign-in and availability."
+            versionProbeResults[profile.id] = detail
+            try clientVersionLibrary.recordProbe(id: versionID, evidence: ClientVersionProbe(profileName: registered.name, passed: false, detail: detail))
+            await refreshClientBuilds()
+            throw DeckError.message(detail)
+        }
+        let detail = "Read-only CLI probe passed (GPT-6.2 Sol, Medium): a completed command event returned the expected unique output."
+        versionProbeResults[profile.id] = detail
+        try clientVersionLibrary.recordProbe(id: versionID, evidence: ClientVersionProbe(profileName: registered.name, passed: true, detail: detail))
+        await refreshClientBuilds()
+        return detail
+    }
+
+    func refreshClientBuilds() async {
+        guard !isDemo else { return }
+        let library = clientVersionLibrary
+        do { clientBuilds = try await Task.detached { try library.list() }.value }
+        catch { report(error) }
+    }
+
+    func importClientBuild(_ url: URL) async throws -> ClientBuild {
+        try requireLiveOperation()
+        let library = clientVersionLibrary
+        let record = try await Task.detached { try library.retain(url, source: "Local signed bundle") }.value
+        await refreshClientBuilds()
+        return record
+    }
+
+    func downloadClientBuild(version: String) async throws -> ClientBuild {
+        try requireLiveOperation()
+        let library = clientVersionLibrary
+        let record = try await Task.detached { try await library.download(version: version) }.value
+        await refreshClientBuilds()
+        return record
+    }
+
+    func qualifyClientBuild(id: String, status: ClientQualification, note: String) async throws {
+        try requireLiveOperation()
+        let library = clientVersionLibrary
+        _ = try await Task.detached { try library.qualify(id: id, status: status, note: note) }.value
+        await refreshClientBuilds()
+    }
+
+    func versionLabel(for profile: Profile) -> String? {
+        clientBuilds.first(where: { $0.bundlePath == profile.appPath })?.label
+            ?? runtime[profile.id]?.appVersion.map { "ChatGPT \($0)" }
+    }
+
+    @discardableResult func addProfile(name: String, authMode: AuthMode, homePath: String, dataPath: String, adoptExisting: Bool, color: String = "blue", startAtLogin: Bool = false, automaticSharing: Bool = true, clientVersionID: String? = nil) async throws -> Profile {
         beginUpdateWork(); defer { endUpdateWork() }
         try requireLiveOperation()
-        let managerRoot = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Profile Deck/Profiles")
+        let managerRoot = storageDirectory.appendingPathComponent("Profiles")
         let id = UUID()
         var profile = Profile(id: id, name: name.trimmingCharacters(in: .whitespacesAndNewlines), authMode: authMode,
                               homePath: homePath.isEmpty ? managerRoot.appendingPathComponent(id.uuidString + "/home").path : homePath,
                               dataPath: dataPath.isEmpty ? managerRoot.appendingPathComponent(id.uuidString + "/data").path : dataPath)
+        if let clientVersionID {
+            guard !adoptExisting else { throw DeckError.message("Choose an isolated new profile for a retained version. Existing profile data must first pass compatibility checks.") }
+            let library = clientVersionLibrary
+            let record = try await Task.detached { try library.build(id: clientVersionID) }.value
+            let verified = try await Task.detached { try library.inspect(URL(fileURLWithPath: record.bundlePath), source: record.source) }.value
+            guard verified.id == record.id else { throw DeckError.message("The retained client has changed. Import the verified build again.") }
+            profile.appPath = record.bundlePath
+            profile.clientVersionID = record.id
+        }
         profile.color = color; profile.createdByDeck = !adoptExisting; profile.manualOrder = deck.profiles.count
         profile.startAtLogin = startAtLogin
         profile.automaticSharing = automaticSharing

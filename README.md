@@ -85,6 +85,14 @@ The manager checks for already-running registered profiles when Profile Deck sta
 
 Profile Deck stays available from the menu bar when the manager window closes. Its Dock icon is visible while the manager is open or while the floating tabs are parked in the Dock.
 
+### Desktop versions (0.4.0 candidate)
+
+Open **Versions** to download an exact OpenAI ChatGPT desktop release or import a local official app. Profile Deck checks the OpenAI signature, Apple-silicon architecture, desktop build and bundled Codex runtime before retaining an unchanged copy. Use **Create Profile** beside a build or choose that version in Add Profile. Retained versions use their own signed launch copies and fresh, isolated account folders. Existing profiles retain their configured client and histories. An initialized profile must not be pointed at an incompatible older runtime.
+
+Click a version's qualification label to record Untested, Verified working, Failing or Mixed / limited with dated evidence. A signature check is independent of behavior. After signing into a separate versioned profile and closing it normally, **Test Execution** runs a bounded read-only CLI command probe. It records whether an actual completed tool event returned the expected output. A failed probe can also reflect sign-in or provider availability; qualification remains an explicit observation.
+
+The local MCP provides version listing, import, download, signature verification, qualification, separate profile creation, normal open/quit, execution probe and operation status. Profile lifecycle requests are handled by the running manager and have durable request IDs and observed receipts. Use `profile_deck_version_request_status` before claiming any queued operation completed.
+
 ### Background capability setup
 
 Profile Deck checks the registered shared source at startup and after profile or source changes. It links missing shared skills, installs enabled packages from their provider marketplace for each eligible profile, and reconciles eligible HTTPS MCP definitions plus explicitly shared local definitions. Existing profile-specific settings and explicit disables take precedence. Changes that require a closed native client wait until it closes normally.

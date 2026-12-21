@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 (build 61, local candidate)
+
+- Retain and verify multiple signed ChatGPT desktop builds, with bundled Codex version and editable qualification records.
+- Create version-pinned isolated profiles from the Versions tab or the profile editor. Existing account folders and default profiles retain their configured client.
+- Expose version operations, guarded profile lifecycle requests and read-only execution probes through the local MCP.
+
+
 ## Unreleased
 
 - Added open, switch, edit, and quit actions to the profile row context menu, with actions shown for the selected profile’s state.

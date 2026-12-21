@@ -12,8 +12,8 @@ enum TaskState: String, Codable, CaseIterable, Sendable { case running = "Runnin
 enum IntegrationKind: String, Codable, CaseIterable, Sendable { case plugin = "Plugins", mcp = "MCP servers", connector = "Connectors" }
 enum ProfileOrder: String, Codable, CaseIterable, Sendable { case manual = "Manual order", attention = "Attention first", recent = "Recently active", allowance = "Available allowance" }
 enum AppSection: String, CaseIterable, Codable, Sendable {
-    case profiles = "Profiles", activity = "Activity", world = "Shared World", integrations = "Integrations", handoffs = "Handoffs", diagnostics = "Diagnostics", settings = "Settings"
-    var symbol: String { switch self { case .profiles: "person.crop.rectangle.stack"; case .activity: "waveform.path"; case .world: "globe"; case .integrations: "puzzlepiece.extension"; case .handoffs: "arrow.right.arrow.left"; case .diagnostics: "stethoscope"; case .settings: "gearshape" } }
+    case profiles = "Profiles", versions = "Versions", activity = "Activity", world = "Shared World", integrations = "Integrations", handoffs = "Handoffs", diagnostics = "Diagnostics", settings = "Settings"
+    var symbol: String { switch self { case .profiles: "person.crop.rectangle.stack"; case .versions: "square.stack.3d.up"; case .activity: "waveform.path"; case .world: "globe"; case .integrations: "puzzlepiece.extension"; case .handoffs: "arrow.right.arrow.left"; case .diagnostics: "stethoscope"; case .settings: "gearshape" } }
 }
 struct Profile: Identifiable, Codable, Hashable, Sendable {
     var id = UUID()
@@ -23,6 +23,7 @@ struct Profile: Identifiable, Codable, Hashable, Sendable {
     var homePath: String
     var dataPath: String
     var appPath = "/Applications/ChatGPT.app"
+    var clientVersionID: String?
     var favorite = false
     var hidden = false
     var tabVisible = true
