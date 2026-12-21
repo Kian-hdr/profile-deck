@@ -15,6 +15,8 @@ struct UpdateConfiguration {
               let key = info["SUPublicEDKey"] as? String, Data(base64Encoded: key)?.count == 32,
               info["SURequireSignedFeed"] as? Bool == true,
               info["SUVerifyUpdateBeforeExtraction"] as? Bool == true,
+              info["SUAllowsAutomaticUpdates"] as? Bool == false,
+              info["SUAutomaticallyUpdate"] as? Bool == false,
               info["SUSignedFeedFailureExpirationInterval"] as? Int == 0 else { return nil }
         feedURL = url
     }
@@ -26,7 +28,6 @@ final class SoftwareUpdateStore: NSObject, SPUUpdaterDelegate {
     private(set) var isConfigured = false
     private(set) var canCheckForUpdates = false
     private(set) var automaticChecks = false
-    private(set) var automaticDownloads = false
     private(set) var lastCheck: Date?
     private(set) var status: String?
     @ObservationIgnored private var controller: SPUStandardUpdaterController?
@@ -51,14 +52,12 @@ final class SoftwareUpdateStore: NSObject, SPUUpdaterDelegate {
         updater.clearFeedURLFromUserDefaults()
         updater.publisher(for: \.canCheckForUpdates).sink { [weak self] in self?.canCheckForUpdates = $0 }.store(in: &subscriptions)
         updater.publisher(for: \.automaticallyChecksForUpdates).sink { [weak self] in self?.automaticChecks = $0 }.store(in: &subscriptions)
-        updater.publisher(for: \.automaticallyDownloadsUpdates).sink { [weak self] in self?.automaticDownloads = $0 }.store(in: &subscriptions)
         updater.publisher(for: \.lastUpdateCheckDate).sink { [weak self] in self?.lastCheck = $0 }.store(in: &subscriptions)
         do { try updater.start(); isConfigured = true }
         catch { status = "Could not start software updates: \(error.localizedDescription)" }
     }
 
     func setAutomaticChecks(_ enabled: Bool) { controller?.updater.automaticallyChecksForUpdates = enabled }
-    func setAutomaticDownloads(_ enabled: Bool) { controller?.updater.automaticallyDownloadsUpdates = enabled }
     func checkForUpdates() {
         guard isConfigured, canCheckForUpdates else { return }
         status = nil

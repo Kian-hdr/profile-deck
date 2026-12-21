@@ -18,6 +18,193 @@ final class SharingServiceTests: XCTestCase {
         return (root, first, second, world)
     }
 
+    func testPortablePreferencesCopyOnlyValidatedSourceLeavesAndPreserveTargetFields() async throws {
+        let (root, source, target, originalWorld) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var world = originalWorld
+        world.managedPreferenceKeys = ["model", "model_reasoning_effort", "service_tier", "instructions", "developer_instructions", "account"]
+        let provider = FixtureConfiguration()
+        await provider.set(profile: source, key: "model", value: .string("fixture-model"))
+        await provider.set(profile: source, key: "model_reasoning_effort", value: .string("high"))
+        await provider.set(profile: source, key: "service_tier", value: .string("priority"))
+        await provider.set(profile: source, key: "instructions", value: .string("fixture-private-content"))
+        await provider.set(profile: source, key: "desktop", value: .object([
+            "appearanceTheme": .string("dark"),
+            "appearanceDarkCodeThemeId": .string("vercel"),
+            "appearanceDarkChromeTheme": .object([
+                "accent": .string("#3a83f7"), "contrast": .number(50),
+                "fonts": .object(["code": .string("Geist Mono"), "privateLeaf": .string("fixture-private-font")]),
+                "semanticColors": .object(["diffAdded": .string("#00ad3a")]),
+                "unrelated": .string("fixture-source-only"),
+            ]),
+            "accountSetting": .string("fixture-account-setting"),
+        ]))
+        await provider.set(profile: target, key: "service_tier", value: .string("default"))
+        await provider.set(profile: target, key: "instructions", value: .string("target instructions"))
+        await provider.set(profile: target, key: "model_verbosity", value: .string("low"))
+        await provider.set(profile: target, key: "desktop", value: .object([
+            "appearanceDarkChromeTheme": .object([
+                "accent": .string("#006efe"), "opaqueWindows": .bool(true),
+                "fonts": .object(["ui": .string("System UI")]),
+                "semanticColors": .object(["skill": .string("#9540d5")]),
+                "unrelated": .string("target-only"),
+            ]),
+            "accountSetting": .string("target-account-setting"),
+        ]))
+        let service = SharingService(recoveryRoot: root.appendingPathComponent("recovery"),
+            runtime: { RuntimeSnapshot(profileID: $0.id, state: .closed) },
+            rpc: { profile, method, params in try await provider.call(profile, method, params) })
+        let result = try await service.synchronizePortablePreferences(profile: target, world: world, allProfiles: [source, target])
+        let transaction = try XCTUnwrap(result)
+        XCTAssertEqual(transaction.state, .applied)
+        let sourceModel = await provider.value(profile: source, key: "model")
+        XCTAssertEqual(sourceModel, .string("fixture-model"))
+        let checks: [String: JSONValue] = [
+            "model": .string("fixture-model"), "model_reasoning_effort": .string("high"),
+            "service_tier": .string("default"), "instructions": .string("target instructions"),
+            "model_verbosity": .string("low"),
+            "desktop.appearanceTheme": .string("dark"), "desktop.appearanceDarkCodeThemeId": .string("vercel"),
+            "desktop.appearanceDarkChromeTheme.accent": .string("#3a83f7"),
+            "desktop.appearanceDarkChromeTheme.contrast": .number(50),
+            "desktop.appearanceDarkChromeTheme.opaqueWindows": .bool(true),
+            "desktop.appearanceDarkChromeTheme.fonts.code": .string("Geist Mono"),
+            "desktop.appearanceDarkChromeTheme.fonts.ui": .string("System UI"),
+            "desktop.appearanceDarkChromeTheme.fonts.privateLeaf": .null,
+            "desktop.appearanceDarkChromeTheme.semanticColors.diffAdded": .string("#00ad3a"),
+            "desktop.appearanceDarkChromeTheme.semanticColors.skill": .string("#9540d5"),
+            "desktop.appearanceDarkChromeTheme.unrelated": .string("target-only"),
+            "desktop.accountSetting": .string("target-account-setting"),
+        ]
+        for (key, value) in checks {
+            let actual = await provider.value(profile: target, key: key)
+            XCTAssertEqual(actual, value, key)
+        }
+        let recovery = try String(contentsOfFile: XCTUnwrap(transaction.recoveryPath), encoding: .utf8)
+        for forbidden in ["fixture-private-content", "fixture-account-setting", "target-account-setting", "fixture-private-font", "fixture-source-only", "target-only", "service_tier"] {
+            XCTAssertFalse(recovery.contains(forbidden))
+        }
+        let repeated = try await service.synchronizePortablePreferences(profile: target, world: world, allProfiles: [source, target])
+        XCTAssertNil(repeated)
+        try await service.restore(transaction: transaction)
+        let restored = await provider.value(profile: target, key: "desktop.appearanceDarkChromeTheme.accent")
+        XCTAssertEqual(restored, .string("#006efe"))
+        let preserved = await provider.value(profile: target, key: "desktop.appearanceDarkChromeTheme.fonts.ui")
+        XCTAssertEqual(preserved, .string("System UI"))
+    }
+
+    func testPortablePreferencesUseOpenSourceAndDeferUnknownRetainedLeaves() async throws {
+        let (root, source, originalTarget, world) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var target = originalTarget
+        target.clientVersionID = "retained-fixture"
+        let provider = FixtureConfiguration()
+        await provider.set(profile: target, key: "desktop", value: .object([
+            "appearanceDarkChromeTheme": .object([
+                "accent": .string("#006efe"), "fonts": .object(["ui": .string("System UI")]),
+            ]),
+        ]))
+        let sourceValues: [String: JSONValue] = [
+            "model": .string("fixture-model"),
+            "desktop": .object([
+                "appearanceTheme": .string("dark"),
+                "appearanceDarkChromeTheme": .object([
+                    "accent": .string("#3a83f7"), "contrast": .number(50),
+                    "fonts": .object(["code": .string("Geist Mono")]),
+                ]),
+            ]),
+        ]
+        let service = SharingService(recoveryRoot: root.appendingPathComponent("recovery"),
+            runtime: { RuntimeSnapshot(profileID: $0.id, state: $0.id == source.id ? .open : .closed) },
+            readOpenSource: { profile in
+                guard profile.id == source.id else { throw DeckError.message("Wrong profile") }
+                return sourceValues
+            },
+            rpc: { profile, method, params in try await provider.call(profile, method, params) })
+        let result = try await service.synchronizePortablePreferences(profile: target, world: world, allProfiles: [source, target])
+        XCTAssertEqual(result?.state, .applied)
+        XCTAssertTrue(result?.detail.contains("Deferred settings") == true)
+        let accent = await provider.value(profile: target, key: "desktop.appearanceDarkChromeTheme.accent")
+        XCTAssertEqual(accent, .string("#3a83f7"))
+        let absent = await provider.value(profile: target, key: "desktop.appearanceDarkChromeTheme.contrast")
+        XCTAssertEqual(absent, .null)
+        let sourceRead = await provider.readProfiles.contains(source.id)
+        XCTAssertFalse(sourceRead)
+        let work = try await service.synchronizePortablePreferences(profile: target, world: world, allProfiles: [source, target])
+        XCTAssertEqual(work?.state, .pending)
+        XCTAssertNil(work?.recoveryPath)
+        let writes = await provider.writeCount
+        XCTAssertEqual(writes, 1)
+    }
+
+    func testPortablePreferencesCreateAppearanceForQualifiedRetainedBuild() async throws {
+        let (root, source, originalTarget, originalWorld) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var world = originalWorld
+        world.managedPreferenceKeys = ["model", "model_reasoning_effort", "model_verbosity", "model_reasoning_summary", "personality"]
+        var target = originalTarget
+        target.clientVersionID = "7d1b2a23126e08e0f0519839aa061f8010164c5cc761da4cf28eb258e0853ac1"
+        let provider = FixtureConfiguration(wrapContrastReadback: true)
+        await provider.set(profile: source, key: "model", value: .string("gpt-5.2"))
+        await provider.set(profile: source, key: "model_reasoning_effort", value: .string("high"))
+        await provider.set(profile: source, key: "model_reasoning_summary", value: .string("concise"))
+        let theme: JSONValue = .object([
+            "accent": .string("#123456"), "contrast": .number(40),
+            "fonts": .object(["code": .string("SF Mono")]),
+            "semanticColors": .object(["skill": .string("#a123bc")]),
+        ])
+        await provider.set(profile: source, key: "desktop", value: .object([
+            "appearanceTheme": .string("dark"), "appearanceDiffMarkerStyle": .string("gutter"),
+            "appearanceLightCodeThemeId": .string("github-light"), "appearanceDarkCodeThemeId": .string("vercel"),
+            "appearanceLightChromeTheme": theme, "appearanceDarkChromeTheme": theme,
+        ]))
+        let service = SharingService(recoveryRoot: root.appendingPathComponent("recovery"),
+            runtime: { RuntimeSnapshot(profileID: $0.id, state: .closed) },
+            rpc: { profile, method, params in try await provider.call(profile, method, params) })
+        let result = try await service.synchronizePortablePreferences(profile: target, world: world, allProfiles: [source, target])
+        let transaction = try XCTUnwrap(result)
+        XCTAssertEqual(transaction.state, .applied)
+        XCTAssertFalse(transaction.detail.contains("Deferred"))
+        let checks: [String: JSONValue] = [
+            "model": .string("gpt-5.2"), "model_reasoning_effort": .string("high"),
+            "model_reasoning_summary": .string("concise"), "desktop.appearanceTheme": .string("dark"),
+            "desktop.appearanceLightCodeThemeId": .string("github-light"), "desktop.appearanceDarkCodeThemeId": .string("vercel"),
+            "desktop.appearanceDiffMarkerStyle": .string("gutter"),
+            "desktop.appearanceLightChromeTheme.accent": .string("#123456"),
+            "desktop.appearanceDarkChromeTheme.contrast": .number(40),
+            "desktop.appearanceDarkChromeTheme.fonts.code": .string("SF Mono"),
+        ]
+        for (key, value) in checks {
+            let actual = await provider.value(profile: target, key: key)
+            XCTAssertEqual(actual, value, key)
+        }
+        let repeated = try await service.synchronizePortablePreferences(profile: target, world: world, allProfiles: [source, target])
+        XCTAssertNil(repeated)
+        try await service.restore(transaction: transaction)
+        let removed = await provider.value(profile: target, key: "desktop.appearanceDarkChromeTheme.contrast")
+        XCTAssertEqual(removed, .null)
+    }
+
+    func testPortablePreferencesOptOutAndOpenTargetNeverReadOrWriteConfiguration() async throws {
+        let (root, source, originalTarget, world) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var target = originalTarget
+        target.automaticSharing = false
+        let provider = FixtureConfiguration()
+        let service = SharingService(recoveryRoot: root.appendingPathComponent("recovery"),
+            runtime: { RuntimeSnapshot(profileID: $0.id, state: .open) },
+            readOpenSource: { _ in throw DeckError.message("No read permitted") },
+            rpc: { profile, method, params in try await provider.call(profile, method, params) })
+        let optOut = try await service.synchronizePortablePreferences(profile: target, world: world, allProfiles: [source, target])
+        XCTAssertNil(optOut)
+        target.automaticSharing = true
+        let openTarget = try await service.synchronizePortablePreferences(profile: target, world: world, allProfiles: [source, target])
+        XCTAssertEqual(openTarget?.state, .pending)
+        let reads = await provider.readProfiles
+        let writes = await provider.writeCount
+        XCTAssertTrue(reads.isEmpty)
+        XCTAssertEqual(writes, 0)
+    }
+
     func testVersionedUserConfigurationAcceptsAnAliasForTheSameProfileHome() async throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("profile-config-alias-\(UUID().uuidString)")
@@ -463,13 +650,24 @@ private actor FixtureConfiguration {
     var versions: [UUID: Int] = [:]
     var readProfiles: Set<UUID> = []
     var writeCount = 0
+    let wrapContrastReadback: Bool
+    init(wrapContrastReadback: Bool = false) { self.wrapContrastReadback = wrapContrastReadback }
     func value(profile: Profile, key: String) -> JSONValue { SharingService.value(in: configurations[profile.id] ?? [:], key: key) }
     func set(profile: Profile, key: String, value: JSONValue) { configurations[profile.id, default: [:]][key] = value; versions[profile.id, default: 0] += 1 }
     func call(_ profile: Profile, _ method: String, _ params: JSONValue) throws -> JSONValue {
         let version = versions[profile.id, default: 0]
         if method == "config/read" {
             readProfiles.insert(profile.id)
-            let config = JSONValue.object(configurations[profile.id] ?? [:])
+            var values = configurations[profile.id] ?? [:]
+            if wrapContrastReadback, var desktop = values["desktop"]?.object {
+                for key in ["appearanceLightChromeTheme", "appearanceDarkChromeTheme"] {
+                    guard var theme = desktop[key]?.object, case .number(let number) = theme["contrast"] else { continue }
+                    theme["contrast"] = .object(["$serde_json::private::Number": .string(String(number))])
+                    desktop[key] = .object(theme)
+                }
+                values["desktop"] = .object(desktop)
+            }
+            let config = JSONValue.object(values)
             return .object(["config": config, "layers": .array([.object(["name": .object(["type": .string("user"), "file": .string(profile.canonicalHome + "/config.toml")]), "version": .string(String(version)), "config": config])])])
         }
         guard method == "config/batchWrite", params["expectedVersion"].string == String(version), let edits = params["edits"].array else { throw DeckError.message("Fixture version mismatch") }

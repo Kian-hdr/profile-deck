@@ -3,7 +3,6 @@ import SwiftUI
 
 struct MCPConnectionSettings: View {
     var model: AppModel
-    @State private var copied = false
     @State private var preview: MCPConfigurationPresentation?
 
     private var profile: Profile? {
@@ -33,11 +32,7 @@ struct MCPConnectionSettings: View {
                         Text("View Configuration…")
                     }
                     .fixedSize()
-                    Button {
-                        copied = copyMCPConfiguration(json)
-                    } label: {
-                        Label(copied ? "Copied" : "Copy JSON", systemImage: copied ? "checkmark" : "document.on.document")
-                    }
+                    MCPConfigurationCopyButton(title: "Copy JSON", configuration: json)
                     .buttonStyle(.borderedProminent)
                     .fixedSize()
                 }
@@ -46,7 +41,6 @@ struct MCPConnectionSettings: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .onChange(of: profile?.id) { copied = false }
         .sheet(item: $preview) { presentation in
             MCPConfigurationSheet(presentation: presentation)
         }
@@ -63,7 +57,6 @@ private struct MCPConfigurationSheet: View {
     let presentation: MCPConfigurationPresentation
     @Environment(\.dismiss) private var dismiss
     @State private var format: MCPConnectionConfiguration.Format = .json
-    @State private var copied = false
 
     private var configuration: String? { presentation.connection.text(format: format) }
 
@@ -112,24 +105,43 @@ private struct MCPConfigurationSheet: View {
 
             HStack {
                 Spacer()
-                Button {
-                    if let configuration { copied = copyMCPConfiguration(configuration) }
-                } label: {
-                    Label(copied ? "Copied" : "Copy Configuration", systemImage: copied ? "checkmark" : "document.on.document")
-                }
-                .disabled(configuration == nil)
+                MCPConfigurationCopyButton(title: "Copy Configuration", configuration: configuration ?? "")
+                    .disabled(configuration == nil)
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
         }
         .padding(24)
         .frame(width: 640)
-        .onChange(of: format) { copied = false }
     }
 }
 
-private func copyMCPConfiguration(_ text: String) -> Bool {
-    let pasteboard = NSPasteboard.general
-    pasteboard.clearContents()
-    return pasteboard.setString(text, forType: .string)
+private struct MCPConfigurationCopyButton: View {
+    let title: String
+    let configuration: String
+    @State private var feedbackID: UUID?
+
+    var body: some View {
+        Button {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            feedbackID = pasteboard.setString(configuration, forType: .string) ? UUID() : nil
+        } label: {
+            ZStack {
+                Label(title, systemImage: "document.on.document")
+                    .opacity(feedbackID == nil ? 1 : 0)
+                if feedbackID != nil {
+                    Label("Copied", systemImage: "checkmark")
+                }
+            }
+        }
+        .accessibilityLabel(feedbackID == nil ? title : "Copied")
+        .task(id: feedbackID) {
+            guard let feedbackID else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard !Task.isCancelled, self.feedbackID == feedbackID else { return }
+            self.feedbackID = nil
+        }
+        .onChange(of: configuration) { feedbackID = nil }
+    }
 }

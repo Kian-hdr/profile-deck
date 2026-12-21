@@ -35,6 +35,23 @@ struct ManagerUsageView: View {
                     ForEach(snapshot.displayWindows) { meter($0, fresh: fresh) }
                 }
             }
+            if let credits = snapshot.currentSubscriptionCredits() {
+                HStack {
+                    Text("Credits").font(.subheadline.weight(.medium))
+                    Spacer()
+                    Text(credits.display).monospacedDigit().font(.caption)
+                }
+                .help("Provider-reported Codex subscription credit balance.")
+            }
+            if let count = snapshot.resetCreditsAvailable, count > 0,
+               fresh || ResetCreditStatus.label(profile: profile, usage: [snapshot]) != nil {
+                HStack {
+                    Text("Usage resets").font(.subheadline.weight(.medium))
+                    Spacer()
+                    Text("\(count) available").monospacedDigit().font(.caption)
+                }
+                .help("Earned usage-reset credits are separate from purchased subscription credits.")
+            }
             HStack {
                 Spacer()
                 Text("\(fresh ? "Updated" : "Cached") \(snapshot.observedAt.formatted(date: .abbreviated, time: .shortened))")
@@ -52,15 +69,15 @@ struct ManagerUsageView: View {
                     .font(.subheadline.weight(.medium)).lineLimit(1)
                 Spacer()
                 if window.usedPercent.isFinite, (0...100).contains(window.usedPercent) {
-                    Text("\(Int(window.usedPercent.rounded()))% used").monospacedDigit().font(.caption)
+                    Text("\(Int(window.remaining.rounded()))% left").monospacedDigit().font(.caption)
                 } else { Text("Unavailable").font(.caption).foregroundStyle(.secondary) }
             }
             if window.usedPercent.isFinite, (0...100).contains(window.usedPercent) {
-                ProgressView(value: window.usedFraction)
+                ProgressView(value: window.remainingFraction)
                     .progressViewStyle(.linear)
                     .tint(UsageMeterTint.forUsedPercent(window.usedPercent).color)
-                    .accessibilityLabel("\(window.label) usage consumed\(fresh ? "" : ", cached reading")")
-                    .accessibilityValue("\(Int(window.usedPercent.rounded())) percent")
+                    .accessibilityLabel("\(window.label) allowance remaining\(fresh ? "" : ", cached reading")")
+                    .accessibilityValue("\(Int(window.remaining.rounded())) percent left")
             }
             if let reset = window.resetsAt {
                 TimelineView(.periodic(from: .now, by: 60)) { context in

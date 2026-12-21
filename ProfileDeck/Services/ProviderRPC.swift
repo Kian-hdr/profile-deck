@@ -46,7 +46,7 @@ enum ProviderRPCError: Error, LocalizedError, Sendable {
 
 /// A short-lived account reader or closed-profile administration session. Neither observes desktop tasks.
 actor ProviderRPC {
-    enum Purpose: Sendable { case configuration, accountUsage, mcpOAuth, capabilityInventory }
+    enum Purpose: Sendable { case configuration, accountUsage, mcpOAuth, capabilityInventory, projectRead, projectConfiguration }
     private let profile: Profile
     private let purpose: Purpose
     private var transport: ProviderTransport?
@@ -63,8 +63,13 @@ actor ProviderRPC {
         case .configuration: allowed = ["config/read", "configRequirements/read", "config/batchWrite", "config/value/write", "account/read"]
         case .capabilityInventory: allowed = ["plugin/list"]
         case .mcpOAuth: allowed = ["config/read", "mcpServerStatus/list", "mcpServer/oauth/login"]
+        case .projectRead: allowed = ["project/list"]
+        case .projectConfiguration: allowed = ["project/list", "project/read", "project/create", "project/update", "project/move"]
         }
         guard allowed.contains(method) else { return false }
+        if purpose == .projectRead || purpose == .projectConfiguration {
+            return PortableProjectSync.validRequest(method: method, params: params)
+        }
         if purpose == .capabilityInventory { return params == .object(["forceRefetch": .bool(false)]) }
         if purpose == .accountUsage {
             return method == "account/read"
@@ -91,7 +96,7 @@ actor ProviderRPC {
         defer { busy = false }
         do {
             if transport == nil {
-                if purpose == .configuration {
+                if purpose == .configuration || purpose == .projectRead || purpose == .projectConfiguration {
                     let snapshot = await NativeAdapter().inspect(profile: profile)
                     guard snapshot.state == .closed else { throw ProviderRPCError.busy }
                     let lock = try ProfileOperationLock(home: profile.canonicalHome)
@@ -103,15 +108,25 @@ actor ProviderRPC {
                 let p = profile
                 let created = try await Task.detached(priority: .utility) { try ProviderTransport(profile: p) }.value
                 transport = created
-                _ = try await exchange(created, method: "initialize", params: .object([
+                let projectPurpose = purpose == .projectRead || purpose == .projectConfiguration
+                var capabilities: [String: JSONValue] = ["experimentalApi": .bool(purpose == .configuration || projectPurpose)]
+                if projectPurpose { capabilities["explicitGatewayOauth"] = .bool(true) }
+                let initialized = try await exchange(created, method: "initialize", params: .object([
                     "clientInfo": .object(["name": .string("profile_deck"), "version": .string("0.1.5")]),
-                    "capabilities": .object(["experimentalApi": .bool(purpose == .configuration)])
+                    "capabilities": .object(capabilities)
                 ]))
+                if projectPurpose {
+                    guard let home = initialized["codexHome"].string, home.hasPrefix("/"),
+                          NativeAdapter.canonical(home) == profile.canonicalHome else { throw ProviderRPCError.malformed }
+                }
                 try await Task.detached(priority: .utility) {
                     try created.write(.object(["method": .string("initialized")]))
                 }.value
             }
             guard let transport else { throw ProviderRPCError.unavailable }
+            if purpose == .projectConfiguration, method != "project/list", method != "project/read" {
+                guard await NativeAdapter().inspect(profile: profile).state == .closed else { throw ProviderRPCError.busy }
+            }
             if method == "mcpServer/oauth/login", let name = params["name"].string {
                 transport.clearMCPCompletions(name: name)
             }

@@ -522,7 +522,7 @@ private func safeUsage(profile: ProfileRecord, document: [String: Any], now: Dat
     } else if let windows = snapshot["windows"] as? [[String: Any]] {
         let validWindows: [[String: Any]] = windows.compactMap { window in
             guard let used = safeNumber(window["usedPercent"]), (0...100).contains(used) else { return nil }
-            var item: [String: Any] = ["usedPercent": used]
+            var item: [String: Any] = ["usedPercent": used, "remainingPercent": 100 - used]
             if let duration = safeNumber(window["durationMinutes"]), duration > 0 { item["durationMinutes"] = duration }
             if let resets = savedDate(window["resetsAt"]) { item["resetsAt"] = formatter.string(from: resets) }
             return item
@@ -532,6 +532,15 @@ private func safeUsage(profile: ProfileRecord, document: [String: Any], now: Dat
         result["availability"] = fresh ? "observed" : "unavailable_or_stale"
         result["usageWindows"] = fresh ? validWindows : []
         if fresh, let credits = safeNumber(snapshot["resetCreditsAvailable"]), credits >= 0 { result["resetCreditsAvailable"] = credits }
+        if fresh, let credits = snapshot["subscriptionCredits"] as? [String: Any],
+           let hasCredits = safeBool(credits["hasCredits"]), let unlimited = safeBool(credits["unlimited"]) {
+            var observed: [String: Any] = ["hasCredits": hasCredits, "unlimited": unlimited]
+            if let balance = credits["balance"] as? String, balance.utf8.count <= 64,
+               balance.range(of: #"^[0-9]+(?:\.[0-9]+)?$"#, options: .regularExpression) != nil {
+                observed["balance"] = balance
+            }
+            result["subscriptionCredits"] = observed
+        }
     } else {
         result["availability"] = "not_observed"
     }

@@ -3,8 +3,9 @@
 <plist version="1.0"><dict>
     <key>SUFeedURL</key><string>$(PROFILE_DECK_UPDATE_FEED_URL)</string>
     <key>SUPublicEDKey</key><string>$(PROFILE_DECK_UPDATE_PUBLIC_ED_KEY)</string>
-    <key>SUEnableAutomaticChecks</key><false/>
+    <key>SUEnableAutomaticChecks</key><true/>
     <key>SUAutomaticallyUpdate</key><false/>
+    <key>SUAllowsAutomaticUpdates</key><false/>
     <key>SURequireSignedFeed</key><true/>
     <key>SUVerifyUpdateBeforeExtraction</key><true/>
     <key>SUSignedFeedFailureExpirationInterval</key><integer>0</integer>

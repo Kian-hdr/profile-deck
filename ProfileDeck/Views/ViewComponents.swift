@@ -205,9 +205,8 @@ enum UsageMeterTint: Equatable {
     }
 }
 
-/// Provider-reported usage fills from empty to full. A cached reading keeps its
-/// last verified percentage and usage colour; freshness belongs in the label,
-/// help and accessibility value rather than being misrepresented as zero use.
+/// Provider-reported remaining allowance drains from full to empty. A cached
+/// reading retains its last verified remaining percentage and freshness label.
 struct AllowanceMeter: View {
     var window: UsageWindow
     var isFresh: Bool
@@ -217,14 +216,14 @@ struct AllowanceMeter: View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.12))
-                Capsule().fill(tint).frame(width: geometry.size.width * window.usedFraction)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: window.usedFraction)
+                Capsule().fill(tint).frame(width: geometry.size.width * window.remainingFraction)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: window.remainingFraction)
             }
         }.frame(height: 4)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(window.label) usage consumed\(isFresh ? "" : ", cached reading")")
-            .accessibilityValue("\(Int(window.usedPercent.rounded())) percent")
-            .help("\(Int(window.usedPercent.rounded()))% used\(isFresh ? "" : " · cached reading")")
+            .accessibilityLabel("\(window.label) allowance remaining\(isFresh ? "" : ", cached reading")")
+            .accessibilityValue("\(Int(window.remaining.rounded())) percent left")
+            .help("\(Int(window.remaining.rounded()))% left\(isFresh ? "" : " · cached reading")")
     }
 }
 

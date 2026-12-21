@@ -236,6 +236,157 @@ actor SharingService {
         }
     }
 
+    // Automatic preferences deliberately exclude instructions and service tier.
+    // Instruction content retains its existing shared-file/review workflow, and
+    // service tier can change provider billing rather than just presentation.
+    private static let automaticPortablePreferences: Set<String> = [
+        "model", "model_reasoning_effort", "model_verbosity", "model_reasoning_summary", "personality",
+    ]
+    // Build 42895 (Codex 0.178.0-alpha.5) passed an isolated, empty user-layer
+    // batch write and readback of all supported preference and appearance leaves.
+    // The provider independently verifies the signed bundle identity before RPC.
+    static let qualifiedRetainedPreferenceBuilds: Set<String> = [
+        "7d1b2a23126e08e0f0519839aa061f8010164c5cc761da4cf28eb258e0853ac1",
+    ]
+    private static let appearanceScalars: [String] = [
+        "desktop.appearanceTheme", "desktop.appearanceLightCodeThemeId",
+        "desktop.appearanceDarkCodeThemeId", "desktop.appearanceDiffMarkerStyle",
+    ]
+    private static let chromeLeaves: [String] = [
+        "accent", "accentSource", "contrast", "ink", "opaqueWindows", "surface",
+        "fonts.code", "fonts.ui", "semanticColors.diffAdded", "semanticColors.diffRemoved", "semanticColors.skill",
+    ]
+
+    /// Synchronize selected, portable preferences from the canonical source.
+    /// The native provider writes only the explicit leaves, never a desktop
+    /// settings table or account data. A retained client without evidence for a
+    /// setting defers that leaf rather than assuming the schema supports it.
+    func synchronizePortablePreferences(profile: Profile, world: SharedWorld, allProfiles: [Profile]) async throws -> ConfigurationTransaction? {
+        guard profile.automaticallySharesResources else { return nil }
+        guard let source = allProfiles.first(where: { $0.canonicalHome == URL(fileURLWithPath: world.sourceHome).resolvingSymlinksInPath().path }),
+              world.memoryOwnerID == nil || world.memoryOwnerID == source.id else {
+            return pending(profile, "Canonical source is unavailable for portable preferences.")
+        }
+        guard source.id != profile.id, source.canonicalHome != profile.canonicalHome else { return nil }
+        guard await runtime(profile).state == .closed else {
+            return pending(profile, "Close this profile before synchronizing portable preferences.")
+        }
+        let lock = try acquireWorldLock(world)
+        defer { flock(lock, LOCK_UN); Darwin.close(lock) }
+        let sourceValues: [String: JSONValue]
+        if await runtime(source).state == .closed {
+            sourceValues = try await readConfiguration(source).values
+        } else {
+            sourceValues = try await readOpenSource(source)
+        }
+        try Task.checkCancellation()
+        let target = try await readConfiguration(profile)
+        let selected = Set(world.managedPreferenceKeys).intersection(Self.automaticPortablePreferences)
+        let chromePaths = ["desktop.appearanceLightChromeTheme", "desktop.appearanceDarkChromeTheme"].flatMap { group in
+            Self.chromeLeaves.map { "\(group).\($0)" }
+        }
+        let paths = selected.sorted() + Self.appearanceScalars + chromePaths
+        let canCreateAbsentLeaves = profile.clientVersionID.map { Self.qualifiedRetainedPreferenceBuilds.contains($0) } ?? true
+        var changes: [String: JSONValue] = [:]
+        var previous: [String: JSONValue] = [:]
+        var deferred: [String] = []
+        for path in paths {
+            let sourceValue = Self.value(in: sourceValues, key: path)
+            // Never delete target values merely because the source lacks a key.
+            guard sourceValue != .null else { continue }
+            guard Self.validPortablePreference(sourceValue, path: path) else {
+                deferred.append(path); continue
+            }
+            let targetValue = Self.value(in: target.values, key: path)
+            if Self.equal(sourceValue, targetValue) { continue }
+            // Older retained clients may not support settings their native user
+            // layer does not expose. A known existing leaf is compatibility
+            // evidence; do not fabricate absent settings in a retained client.
+            if !canCreateAbsentLeaves && targetValue == .null {
+                deferred.append(path); continue
+            }
+            // Never overwrite an unknown parent representation or capture its
+            // contents in a recovery record. Unknown target-only leaves stay.
+            guard Self.portableParentObjectsCompatible(target.values, path: path),
+                  targetValue == .null || Self.validPortablePreference(targetValue, path: path) else {
+                deferred.append(path); continue
+            }
+            changes[path] = sourceValue
+            previous[path] = targetValue
+        }
+        let deferredDetail = deferred.isEmpty ? "" : " Deferred settings lacking valid source or target compatibility evidence: \(deferred.sorted().joined(separator: ", "))."
+        guard !changes.isEmpty else {
+            return deferred.isEmpty ? nil : pending(profile, "Portable preferences are unchanged." + deferredDetail)
+        }
+        // Keep only the validated scalar leaves in the protected recovery file.
+        // A batch rejected by a retained provider remains retryable and cannot
+        // prevent the native client from opening.
+        let record = RecoveryRecord(profile: profile, kind: "configuration", worldSourcePath: world.sourceHome, previousValues: previous, appliedValues: changes)
+        var transaction = try saveRecovery(record, title: "Synchronize portable preferences")
+        do {
+            try Task.checkCancellation()
+            try await writeConfiguration(profile, expected: target, edits: changes)
+            let checked = try await readConfiguration(profile)
+            guard changes.allSatisfy({ Self.equal(Self.value(in: checked.values, key: $0.key), $0.value) }) else {
+                throw DeckError.message("Provider readback did not confirm all portable preference edits.")
+            }
+            transaction.state = .applied
+            transaction.detail = "Saved and verified \(changes.count) portable preference settings." + deferredDetail
+        } catch {
+            transaction.state = .failed
+            // Provider error messages might include config details. Keep the
+            // failure report restricted to the approved key names and count.
+            transaction.detail = "Portable preference write or readback failed; recovery retained for \(changes.count) attempted settings." + deferredDetail
+        }
+        return transaction
+    }
+
+    private static func portableParentObjectsCompatible(_ values: [String: JSONValue], path: String) -> Bool {
+        let parts = path.split(separator: ".")
+        for depth in 1..<parts.count {
+            let parent = value(in: values, key: parts.prefix(depth).joined(separator: "."))
+            if parent != .null && parent.object == nil { return false }
+        }
+        return true
+    }
+
+    private static func validPortablePreference(_ value: JSONValue, path: String) -> Bool {
+        func token(_ text: String?) -> Bool {
+            guard let text, text.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"#, options: .regularExpression) != nil else { return false }
+            let lower = text.lowercased()
+            return !lower.hasPrefix("sk-") && !lower.hasPrefix("sk_") && !lower.hasPrefix("bearer")
+        }
+        func color(_ text: String?) -> Bool {
+            guard let text else { return false }
+            return text.range(of: #"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"#, options: .regularExpression) != nil
+        }
+        switch path {
+        case "model": return token(value.string)
+        case "model_reasoning_effort": return ["none", "minimal", "low", "medium", "high", "xhigh"].contains(value.string ?? "")
+        case "model_verbosity": return ["low", "medium", "high"].contains(value.string ?? "")
+        case "model_reasoning_summary": return ["none", "auto", "concise", "detailed"].contains(value.string ?? "")
+        case "personality": return ["none", "friendly", "pragmatic"].contains(value.string ?? "")
+        case "desktop.appearanceTheme": return ["system", "light", "dark"].contains(value.string ?? "")
+        case "desktop.appearanceLightCodeThemeId", "desktop.appearanceDarkCodeThemeId", "desktop.appearanceDiffMarkerStyle":
+            return token(value.string)
+        default:
+            guard let group = ["desktop.appearanceLightChromeTheme.", "desktop.appearanceDarkChromeTheme."].first(where: { path.hasPrefix($0) }) else { return false }
+            switch String(path.dropFirst(group.count)) {
+            case "accent", "ink", "surface", "semanticColors.diffAdded", "semanticColors.diffRemoved", "semanticColors.skill": return color(value.string)
+            case "accentSource": return ["custom", "system", "default", "theme"].contains(value.string ?? "")
+            case "contrast":
+                guard case .number(let number) = value else { return false }
+                return number.isFinite && number.rounded() == number && (0...100).contains(number)
+            case "opaqueWindows": return value.bool != nil
+            case "fonts.code", "fonts.ui":
+                guard let font = value.string, font.range(of: #"^[A-Za-z0-9][A-Za-z0-9 .,_'()-]{0,127}$"#, options: .regularExpression) != nil else { return false }
+                let lower = font.lowercased()
+                return !lower.hasPrefix("sk-") && !lower.hasPrefix("sk_") && !lower.hasPrefix("bearer")
+            default: return false
+            }
+        }
+    }
+
     func reconcileSkillLink(profile: Profile, world: SharedWorld) async throws -> HealthState {
         guard await runtime(profile).state == .closed else { return .pending }
         let lock = try ProfileOperationLock(home: profile.canonicalHome)
@@ -655,6 +806,16 @@ actor SharingService {
         }
         components.append(component)
         for component in components { current = current.object?[component] ?? .null }
+        // The retained provider encodes TOML desktop contrast numbers using a
+        // serde_json integer wrapper in its user-layer read response. Normalize
+        // only these known numeric leaves for comparisons and recovery writes.
+        if key == "desktop.appearanceLightChromeTheme.contrast" || key == "desktop.appearanceDarkChromeTheme.contrast",
+           let object = current.object, object.count == 1,
+           let digits = object["$serde_json::private::Number"]?.string,
+           digits.range(of: #"^[0-9]+(?:\.0+)?$"#, options: .regularExpression) != nil,
+           let number = Double(digits), number.isFinite, (0...100).contains(number) {
+            return .number(number)
+        }
         return current
     }
     static func validatePluginIdentifier(_ value: String) throws {

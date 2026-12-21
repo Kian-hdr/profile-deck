@@ -141,7 +141,8 @@ struct UsageWindow: Identifiable, Codable, Sendable {
     var bucketName: String?
     var label: String { switch durationMinutes { case 300: "5-hour"; case 10080: "Weekly"; case .some(let n): "\(n)-minute"; case nil: "Usage window" } }
     var usedFraction: Double { usedPercent.isFinite ? min(1, max(0, usedPercent / 100)) : 0 }
-    var remaining: Double { max(0, 100 - usedPercent) }
+    var remaining: Double { max(0, min(100, 100 - usedPercent)) }
+    var remainingFraction: Double { usedPercent.isFinite ? 1 - usedFraction : 0 }
 }
 struct DashboardBillingReading: Codable, Sendable {
     let sourceID: String
@@ -275,6 +276,18 @@ struct APISpendSnapshot: Codable, Sendable {
         return min(100, max(0, used / amount * 100))
     }
 }
+struct SubscriptionCreditSnapshot: Codable, Sendable, Equatable {
+    let hasCredits: Bool
+    let unlimited: Bool
+    let balance: String?
+
+    var display: String {
+        if unlimited { return "Unlimited" }
+        if let balance { return "\(balance) \(balance == "1" ? "credit" : "credits") left" }
+        return hasCredits ? "Balance unavailable" : "0 credits"
+    }
+}
+
 struct UsageSnapshot: Codable, Sendable {
     var profileID: UUID
     var accountID: String?
@@ -287,11 +300,18 @@ struct UsageSnapshot: Codable, Sendable {
     var planName: String?
     // A separate, account-scoped entitlement. Nil means the service did not verify it.
     var resetCreditsAvailable: Int?
+    // Purchased subscription credits are separate from earned rate-limit resets.
+    var subscriptionCredits: SubscriptionCreditSnapshot?
     var apiSpend: APISpendSnapshot?
     var resolvedBillingSourceID: String?
     var displayWindows: [UsageWindow] {
         guard observedAuthMode != .apiKey, apiSpend == nil else { return [] }
         return windows.filter { $0.usedPercent.isFinite && (0...100).contains($0.usedPercent) }
+    }
+    func currentSubscriptionCredits(at now: Date = Date()) -> SubscriptionCreditSnapshot? {
+        let age = now.timeIntervalSince(observedAt)
+        guard observedAuthMode == .subscription, error == nil, age >= 0, age < 360 else { return nil }
+        return subscriptionCredits
     }
     func isFresh(at now: Date = Date()) -> Bool {
         let age=now.timeIntervalSince(observedAt)

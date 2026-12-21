@@ -111,6 +111,8 @@ For manager-backed changes, pass a unique `request_id` and poll `profile_deck_ve
 
 ### Background capability setup
 
+New profiles default to **Sync automatically** in Add/Edit. Profile Deck takes portable project roots, order, project display metadata, supported appearance themes and user preference fields from the registered canonical source. It reconciles closed targets before opening and in the background, retains independent target-only projects and applies supported native operations. Account sign-in, chat histories, credentials, remote-backed project associations and account-specific settings remain isolated. If a retained client does not support a setting, synchronization reports the pending field rather than blocking the native open.
+
 Profile Deck checks the registered shared source at startup and after profile or source changes. It links missing shared skills, installs enabled packages from their provider marketplace for each eligible profile, and reconciles eligible HTTPS MCP definitions plus explicitly shared local definitions. Existing profile-specific settings and explicit disables take precedence. Changes that require a closed native client wait until it closes normally.
 
 Each account uses its own existing authorization. A provider may require an account sign-in to connect a server for the first time. Run `./script/capability_status.sh` to see installation, tool discovery, and authorization evidence separately. A receipt or a reported OAuth token does not prove a tool works in an active task.
@@ -163,6 +165,8 @@ Each profile's menu-bar card shows a prominent earned reset-credit badge only wh
 Manager state lives in `~/Library/Application Support/Profile Deck`. Existing native roots stay where they are. The local database stores manager metadata, not account credentials or full conversation histories. See [privacy](PRIVACY.md) and [recovery](docs/RECOVERY.md).
 
 Portable export includes profile labels and desired integration identifiers, not authentication, runtime state, shared document contents or source paths. Import remaps new directories and never imports logins.
+
+Settings → About shows the installed version, creator, app icon and license. Settings → Software updates uses Sparkle for automatic update discovery in configured signed distribution builds. The release pipeline prepares signed update metadata using the app-specific Keychain identity; publish the first signed feed only with a qualified matching release and an actual upgrade test. Local candidate builds omit the feed until that qualification.
 
 ## License and distribution
 

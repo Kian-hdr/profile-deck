@@ -43,6 +43,32 @@ final class UsageParserTests: XCTestCase {
         XCTAssertNil(value.error)
     }
 
+    func testCodexCreditBalanceAndResetCreditsAreIndependent() throws {
+        var codex = try XCTUnwrap(bucket(primary: window(25, minutes: 10080)).object)
+        codex["credits"] = .object(["hasCredits": .bool(true), "unlimited": .bool(false), "balance": .string("42.50")])
+        let reading = try parse(.object(["rateLimitsByLimitId": .object(["codex": .object(codex)]),
+                                         "rateLimitResetCredits": .object(["availableCount": .number(2)])]))
+        XCTAssertEqual(reading.subscriptionCredits?.display, "42.5 credits left")
+        XCTAssertEqual(reading.resetCreditsAvailable, 2)
+        XCTAssertEqual(reading.windows.first?.remaining, 75)
+        XCTAssertEqual(reading.windows.first?.remainingFraction, 0.75)
+        XCTAssertEqual(reading.currentSubscriptionCredits(at: checkedAt)?.display, "42.5 credits left")
+        XCTAssertNil(reading.currentSubscriptionCredits(at: checkedAt.addingTimeInterval(361)))
+    }
+
+    func testCreditsWithoutBalanceAndMalformedOrUnrelatedReadings() throws {
+        var codex = try XCTUnwrap(bucket(primary: window()).object)
+        codex["credits"] = .object(["hasCredits": .bool(false), "unlimited": .bool(false), "balance": .null])
+        XCTAssertEqual(try parse(.object(["rateLimits": .object(codex)])).subscriptionCredits?.display, "0 credits")
+        codex["credits"] = .object(["hasCredits": .bool(true), "unlimited": .bool(true), "balance": .null])
+        XCTAssertEqual(try parse(.object(["rateLimits": .object(codex)])).subscriptionCredits?.display, "Unlimited")
+        codex["credits"] = .object(["hasCredits": .bool(true), "unlimited": .bool(false), "balance": .string("unexpected")])
+        XCTAssertNil(try parse(.object(["rateLimits": .object(codex)])).subscriptionCredits)
+        codex["limitId"] = .string("another")
+        codex["credits"] = .object(["hasCredits": .bool(true), "unlimited": .bool(false), "balance": .string("100")])
+        XCTAssertNil(try parse(.object(["rateLimits": .object(codex)])).subscriptionCredits)
+    }
+
     func testEarnedResetCreditsAreSeparateFromScheduledWindowReset() throws {
         let value = try parse(.object([
             "rateLimits": bucket(primary: window(90)),

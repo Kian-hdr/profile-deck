@@ -49,6 +49,9 @@ import OSLog
     @ObservationIgnored private let native = NativeAdapter()
     @ObservationIgnored private let nativeMenuBarIcons = NativeMenuBarIconPreference()
     @ObservationIgnored private let shared = SharingService()
+    @ObservationIgnored private let portableProjects = PortableProjectSync()
+    @ObservationIgnored private var portableSyncingProfiles: Set<UUID> = []
+    private(set) var portableSyncStatus: [UUID: String] = [:]
     @ObservationIgnored private let integrations = IntegrationService()
     @ObservationIgnored private let provisioning: CapabilityProvisioning
     @ObservationIgnored private var capabilityTask: Task<Void, Never>?
@@ -209,7 +212,8 @@ import OSLog
             let profiles = deck.profiles
             let fingerprint = await Task.detached(priority: .utility) {
                 let home = URL(fileURLWithPath: world.sourceHome)
-                return [world.revision] + ["config.toml", "plugins", "skills"].map { name in
+                let projectFingerprint = PortableProjectSync.sourceFingerprint(home: world.sourceHome) ?? "projects-unavailable"
+                return [world.revision, projectFingerprint] + ["config.toml", "plugins", "skills"].map { name in
                     let url = home.appendingPathComponent(name).resolvingSymlinksInPath()
                     let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
                     return "\(values?.contentModificationDate?.timeIntervalSince1970 ?? -1):\(values?.fileSize ?? -1)"
@@ -231,7 +235,9 @@ import OSLog
                       }) else { continue }
                 capabilityProfileID = profile.id
                 beginUpdateWork()
-                let complete = await provisioning.reconcile(profile, world: world, profiles: profiles)
+                let portableComplete = await synchronizePortableProfile(profile, world: world, profiles: profiles)
+                let capabilitiesComplete = !Task.isCancelled ? await provisioning.reconcile(profile, world: world, profiles: profiles) : false
+                let complete = portableComplete && capabilitiesComplete
                 endUpdateWork()
                 capabilityProfileID = nil
                 guard !Task.isCancelled else { return }
@@ -240,6 +246,62 @@ import OSLog
                 capabilityChecks[profile.id] = (Date().addingTimeInterval(delay), failures)
             }
         }
+    }
+
+    /// Reconcile portable resources through their native readers/writers. A
+    /// running target is never edited. Shared-profile settings are independent
+    /// of native sign-in, account state and chat/thread storage.
+    private func synchronizePortableProfile(_ profile: Profile, world: SharedWorld, profiles: [Profile]) async -> Bool {
+        guard profile.automaticallySharesResources else {
+            portableSyncStatus[profile.id] = nil
+            return true
+        }
+        guard profile.canonicalHome != NativeAdapter.canonical(world.sourceHome) else {
+            portableSyncStatus[profile.id] = "Shared source"
+            return true
+        }
+        guard !Task.isCancelled, profile.pendingClientVersion == nil,
+              !portableSyncingProfiles.contains(profile.id),
+              await native.inspect(profile: profile).state == .closed else {
+            portableSyncStatus[profile.id] = "Sync when closed"
+            return false
+        }
+        portableSyncingProfiles.insert(profile.id)
+        defer { portableSyncingProfiles.remove(profile.id) }
+        var preferencesComplete = true
+        var projectsComplete = true
+        do {
+            if let transaction = try await shared.synchronizePortablePreferences(profile: profile, world: world, allProfiles: profiles) {
+                preferencesComplete = transaction.state == .applied && !transaction.detail.contains("Deferred")
+                if transaction.recoveryPath != nil {
+                    deck.transactions.append(transaction)
+                    persist()
+                }
+            }
+        } catch {
+            preferencesComplete = false
+        }
+        guard !Task.isCancelled, deck.profiles.contains(where: {
+            $0.id == profile.id && $0.automaticallySharesResources && $0.canonicalHome == profile.canonicalHome
+                && $0.canonicalData == profile.canonicalData && $0.appPath == profile.appPath
+        }) else { return false }
+        do {
+            let result = try await portableProjects.reconcile(profile: profile, world: world, profiles: profiles)
+            projectsComplete = result.conflicts == 0
+            if result.created + result.updated + result.moved > 0 {
+                record("Synchronization", "Verified \(result.sourceCount - result.conflicts) portable projects after synchronization.")
+            }
+            if result.conflicts > 0 {
+                portableSyncStatus[profile.id] = "Projects need review · \(result.conflicts) unresolved matches"
+            }
+        } catch {
+            projectsComplete = false
+            portableSyncStatus[profile.id] = "Project synchronization pending"
+        }
+        if projectsComplete {
+            portableSyncStatus[profile.id] = preferencesComplete ? "Projects and settings synced" : "Projects synced · Some settings pending"
+        }
+        return preferencesComplete && projectsComplete
     }
 
     private func restorePendingNativeSettings() {
@@ -511,6 +573,16 @@ import OSLog
                     }
                 }
                 guard let current = deck.profiles.first(where: { $0.id == profile.id }), current.canonicalHome == profile.canonicalHome, current.canonicalData == profile.canonicalData, current.appPath == profile.appPath, current.clientVersionID == profile.clientVersionID else { throw DeckError.message("The profile changed while preparing it. Open the current profile again.") }
+                if current.automaticallySharesResources, current.canonicalHome != NativeAdapter.canonical(deck.world.sourceHome),
+                   (await native.inspect(profile: current)).state == .closed {
+                    // Let an already-started background operation release its
+                    // target lock before applying first-launch synchronization.
+                    if capabilityProfileID == current.id, let task = capabilityTask {
+                        task.cancel()
+                        await task.value
+                    }
+                    _ = await synchronizePortableProfile(current, world: deck.world, profiles: deck.profiles)
+                }
                 if current.nativeMenuBarIconVisible != nil {
                     await applyNativeMenuBarIconPreference(for: current)
                 }
@@ -674,7 +746,7 @@ import OSLog
             let profile = try await addProfile(name: name, authMode: fields["authMode"] == "apiKey" ? .apiKey : .subscription,
                 homePath: fields["homePath"] ?? "", dataPath: fields["dataPath"] ?? "", adoptExisting: adopt,
                 color: fields["color"] ?? "blue", startAtLogin: fields["startAtLogin"] == "true",
-                automaticSharing: fields["automaticSharing"] == "true", clientVersionID: version == "latest" ? nil : version)
+                automaticSharing: fields["automaticSharing"] != "false", clientVersionID: version == "latest" ? nil : version)
             guard let saved = try await store.load(), saved.profiles.contains(where: { $0.id == profile.id && $0.homePath == profile.homePath && $0.dataPath == profile.dataPath }) else {
                 throw DeckError.message("The saved profile registration could not be verified.")
             }
@@ -1272,6 +1344,7 @@ import OSLog
                 }
                 persist()
                 if previous.automaticallySharesResources != updated.automaticallySharesResources {
+                    portableSyncStatus[profile.id] = nil
                     capabilityChecks[profile.id] = nil
                     if capabilityProfileID == profile.id {
                         capabilityTask?.cancel()

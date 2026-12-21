@@ -35,6 +35,17 @@ enum UsageParser {
             buckets = [(nil, rates["rateLimits"])]
         }
 
+        if let map = rates["rateLimitsByLimitId"].object, !map.isEmpty {
+            if let codex = map["codex"], codex["limitId"].string == nil || codex["limitId"].string == "codex" {
+                snapshot.subscriptionCredits = parseCredits(codex["credits"])
+            }
+        } else {
+            let legacy = rates["rateLimits"]
+            if legacy["limitId"].string == nil || legacy["limitId"].string == "codex" {
+                snapshot.subscriptionCredits = parseCredits(legacy["credits"])
+            }
+        }
+
         for (mapID, value) in buckets {
             guard let bucket = value.object else {
                 warnings.append("Some usage buckets could not be read.")
@@ -65,6 +76,19 @@ enum UsageParser {
             snapshot.error = Array(Set(warnings)).sorted().joined(separator: " ")
         }
         return snapshot
+    }
+
+    nonisolated private static func parseCredits(_ value: JSONValue) -> SubscriptionCreditSnapshot? {
+        guard let hasCredits = value["hasCredits"].bool, let unlimited = value["unlimited"].bool else { return nil }
+        if value["balance"] == .null {
+            return SubscriptionCreditSnapshot(hasCredits: hasCredits, unlimited: unlimited, balance: nil)
+        }
+        guard let raw = value["balance"].string, raw.utf8.count <= 64,
+              raw.range(of: #"^[0-9]+(?:\.[0-9]+)?$"#, options: .regularExpression) != nil,
+              let amount = Decimal(string: raw, locale: Locale(identifier: "en_US_POSIX")), amount >= 0,
+              hasCredits || unlimited || amount == 0 else { return nil }
+        return SubscriptionCreditSnapshot(hasCredits: hasCredits, unlimited: unlimited,
+                                          balance: NSDecimalNumber(decimal: amount).stringValue)
     }
 
     nonisolated private static func optionalString(_ value: JSONValue, warnings: inout [String]) -> String? {

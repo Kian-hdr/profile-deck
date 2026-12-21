@@ -42,10 +42,15 @@ struct ProfileEditor: View {
                     versionPicker
                 }
                 GridRow {
-                    Text("Shared resources")
-                    Toggle("Connect automatically", isOn: $automaticSharing)
-                        .help("Connect shared skills and eligible integrations to this profile.")
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Synchronization")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Toggle("Sync automatically", isOn: $automaticSharing)
+                            .help("Synchronize projects, appearance, portable preferences, skills and eligible integrations when the profile is closed.")
+                        if automaticSharing, let existing, let status = model.portableSyncStatus[existing.id] {
+                            Text(status).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let profile = billingProfile {
                     GridRow(alignment: .top) {
@@ -96,7 +101,7 @@ struct ProfileEditor: View {
             let initial = existing.map { model.selectedVersionText(for: $0) } ?? model.clientBuilds.first(where: { $0.id == preferredVersionID })?.version ?? "Latest"
             versionText = initial; initialVersionText = model.resolveVersionChoice(initial) ?? initial
             name = existing?.name ?? ""
-            automaticSharing = existing?.automaticallySharesResources ?? (initial == "Latest")
+            automaticSharing = existing?.automaticallySharesResources ?? true
             if let existing {
                 accent = ProfileAccent(rawValue: existing.color) ?? .blue
             } else {

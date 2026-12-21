@@ -322,7 +322,7 @@ private struct MenuProfileRow: View {
                 values.append(spend.budgetUnavailableReason)
             }
         }
-        values += meters.map { "\(meterTitle($0)): \(Int($0.usedPercent.rounded())) percent used" }
+        values += meters.map { "\(meterTitle($0)): \(Int($0.remaining.rounded())) percent left" }
         if let resetCreditStatus { values.append(resetCreditStatus) }
         return (values + [detail]).joined(separator: ". ")
     }

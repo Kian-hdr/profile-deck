@@ -83,6 +83,8 @@ struct DeckSettingsView: View {
                 if let error = model.shortcutError { Text(error).foregroundStyle(.orange).font(.caption) }
                 Button("Restore Control–Option–Space") { var settings = model.deck.settings; settings.shortcutKeyCode = 49; settings.shortcutModifiers = 6144; model.updateSettings(settings) }
             }
+            SoftwareUpdateSettings()
+            AboutSettings()
         }.formStyle(.grouped)
             .scrollContentBackground(model.deck.settings.usesHighContrastDark ? .hidden : .automatic)
             .deckHighContrastSurface(enabled:model.deck.settings.usesHighContrastDark)

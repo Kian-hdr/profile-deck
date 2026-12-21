@@ -6,6 +6,7 @@ final class UpdateConfigurationTests: XCTestCase {
         ["SUFeedURL": UpdateConfiguration.stableFeed,
          "SUPublicEDKey": Data(repeating: 7, count: 32).base64EncodedString(),
          "SURequireSignedFeed": true, "SUVerifyUpdateBeforeExtraction": true,
+         "SUAllowsAutomaticUpdates": false, "SUAutomaticallyUpdate": false,
          "SUSignedFeedFailureExpirationInterval": 0]
     }
     func testOnlyProductFeedsAreAccepted() {
@@ -26,6 +27,10 @@ final class UpdateConfigurationTests: XCTestCase {
         for key in ["SURequireSignedFeed", "SUVerifyUpdateBeforeExtraction"] {
             var info = valid; info[key] = false
             XCTAssertNil(UpdateConfiguration(info: info))
+        }
+        for key in ["SUAllowsAutomaticUpdates", "SUAutomaticallyUpdate"] {
+            var info = valid; info[key] = true
+            XCTAssertNil(UpdateConfiguration(info: info), key)
         }
         var info = valid; info["SUSignedFeedFailureExpirationInterval"] = 60
         XCTAssertNil(UpdateConfiguration(info: info))
