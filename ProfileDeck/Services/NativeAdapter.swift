@@ -103,6 +103,13 @@ actor NativeAdapter {
             result.pid = identity.pid; result.processStart = identity.start
             result.state = .open
             result.detail = "Process identity and isolated profile paths match. Task status is unavailable."
+            if let expected = profile.clientVersionID {
+                let runningBundle = URL(fileURLWithPath: identity.executable).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                let runningInfo = (try? Data(contentsOf: runningBundle.appendingPathComponent("Contents/Info.plist"))).flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+                result.appVersion = runningInfo?["CFBundleShortVersionString"] as? String
+                result.clientVersionMatches = (try? ClientVersionLibrary.codeIdentity(runningBundle)) == expected
+                if result.clientVersionMatches != true { result.detail = "The running client differs from the pinned build. Quit it normally before reopening the selected version." }
+            }
             result.capabilities.append(Capability(id: "focus", available: true, detail: "Activate this verified process. Exact window selection is unavailable."))
         } else if matches.count > 1 || ambiguous {
             result.state = .unknown
@@ -117,7 +124,10 @@ actor NativeAdapter {
     func open(profile: Profile, userInitiated: Bool = false, namedDockCopies: Bool = false) async throws -> RuntimeSnapshot {
         guard !opening.contains(profile.id) else { throw DeckError.message("This profile is already opening.") }
         let existing = await inspect(profile: profile)
-        if existing.state == .open { try await focus(profile: profile, userInitiated: userInitiated); return await inspect(profile: profile) }
+        if existing.state == .open {
+            guard existing.clientVersionMatches != false else { throw DeckError.message(existing.detail) }
+            try await focus(profile: profile, userInitiated: userInitiated); return await inspect(profile: profile)
+        }
         guard existing.state == .closed else { throw DeckError.message(existing.detail) }
         try Self.validatePaths(profile)
         try await Self.validateClient(profile: profile)
@@ -159,6 +169,7 @@ actor NativeAdapter {
             try await Task.sleep(for: .milliseconds(250))
             let snapshot = await inspect(profile: profile)
             if snapshot.state == .open {
+                guard snapshot.clientVersionMatches != false else { throw DeckError.message(snapshot.detail) }
                 if namedDockCopies && namedBundle == nil { var fallback = snapshot; fallback.detail += " The named Dock copy was unavailable, so the standard ChatGPT label is in use."; return fallback }
                 return snapshot
             }

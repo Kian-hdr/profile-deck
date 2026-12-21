@@ -568,7 +568,8 @@ import OSLog
     func processVersionRequests() async {
         guard registryLoaded, storageAvailable, !isDemo, !isPreparingToQuit, !drainingVersionRequests else { return }
         drainingVersionRequests = true
-        defer { drainingVersionRequests = false }
+        beginUpdateWork()
+        defer { drainingVersionRequests = false; endUpdateWork() }
         let queue = ClientVersionRequests(managerDirectory: storageDirectory)
         while !isPreparingToQuit {
             let request: ClientVersionRequest
@@ -616,7 +617,10 @@ import OSLog
             try await Task.sleep(for: .milliseconds(200))
             guard !isPreparingToQuit else { throw DeckError.message("The manager is shutting down.") }
             let snapshot = await native.inspect(profile: profile)
-            if snapshot.state == state { return }
+            if snapshot.state == state {
+                if state == .open, snapshot.clientVersionMatches == false { throw DeckError.message(snapshot.detail) }
+                return
+            }
             if snapshot.state == .unknown { throw DeckError.message(snapshot.detail) }
         }
         throw DeckError.message("The requested native process state was not verified. Inspect the client before retrying.")
@@ -624,6 +628,7 @@ import OSLog
 
     func probeClientVersion(_ profile: Profile) async throws -> String {
         try requireLiveOperation()
+        beginUpdateWork(); defer { endUpdateWork() }
         guard profile.createdByDeck, let versionID = profile.clientVersionID,
               let registered = deck.profiles.first(where: { $0.id == profile.id }), registered.clientVersionID == versionID,
               registered.canonicalHome == profile.canonicalHome, registered.canonicalData == profile.canonicalData,
@@ -665,6 +670,7 @@ import OSLog
 
     func importClientBuild(_ url: URL) async throws -> ClientBuild {
         try requireLiveOperation()
+        beginUpdateWork(); defer { endUpdateWork() }
         let library = clientVersionLibrary
         let record = try await Task.detached { try library.retain(url, source: "Local signed bundle") }.value
         await refreshClientBuilds()
@@ -673,21 +679,34 @@ import OSLog
 
     func downloadClientBuild(version: String) async throws -> ClientBuild {
         try requireLiveOperation()
+        beginUpdateWork(); defer { endUpdateWork() }
         let library = clientVersionLibrary
         let record = try await Task.detached { try await library.download(version: version) }.value
         await refreshClientBuilds()
         return record
     }
 
+    func verifyClientBuild(id: String) async throws {
+        try requireLiveOperation()
+        beginUpdateWork(); defer { endUpdateWork() }
+        let library = clientVersionLibrary
+        _ = try await Task.detached { try library.verify(id: id) }.value
+        await refreshClientBuilds()
+    }
+
     func qualifyClientBuild(id: String, status: ClientQualification, note: String) async throws {
         try requireLiveOperation()
+        beginUpdateWork(); defer { endUpdateWork() }
         let library = clientVersionLibrary
         _ = try await Task.detached { try library.qualify(id: id, status: status, note: note) }.value
         await refreshClientBuilds()
     }
 
     func versionLabel(for profile: Profile) -> String? {
-        clientBuilds.first(where: { $0.bundlePath == profile.appPath })?.label
+        if runtime[profile.id]?.clientVersionMatches == false {
+            return "Running version differs from pin: \(runtime[profile.id]?.appVersion ?? "Unknown")"
+        }
+        return clientBuilds.first(where: { $0.bundlePath == profile.appPath })?.label
             ?? runtime[profile.id]?.appVersion.map { "ChatGPT \($0)" }
     }
 

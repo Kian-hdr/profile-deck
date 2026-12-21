@@ -74,6 +74,7 @@ final class ClientVersionTests: XCTestCase {
                 throw error
             }
             XCTAssertEqual(snapshot.state, .open)
+            XCTAssertEqual(snapshot.clientVersionMatches, true)
             let pid = try XCTUnwrap(snapshot.pid)
             let identity = try XCTUnwrap(NativeAdapter.readIdentity(pid: pid))
             XCTAssertEqual(identity.home, selected.canonicalHome)

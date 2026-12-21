@@ -151,6 +151,20 @@ struct ClientVersionLibrary: Sendable {
         return try retain(bundle, source: url.absoluteString)
     }
 
+    func verify(id: String) throws -> ClientBuild {
+        let record = try build(id: id)
+        let checked = try inspect(URL(fileURLWithPath: record.bundlePath), source: record.source)
+        guard checked.id == record.id, checked.version == record.version, checked.build == record.build else {
+            throw ClientLibraryError(message: "The retained signed bundle identity changed.")
+        }
+        return try locked {
+            var current = try build(id: id)
+            current.verifiedAt = checked.verifiedAt
+            try JSONEncoder().encode(current).write(to: root.appendingPathComponent(id).appendingPathComponent("build.json"), options: .atomic)
+            return current
+        }
+    }
+
     func qualify(id: String, status: ClientQualification, note: String) throws -> ClientBuild {
         guard note.count <= 4_000 else { throw ClientLibraryError(message: "Keep the qualification note under 4,000 characters.") }
         return try locked {

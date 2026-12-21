@@ -87,6 +87,7 @@ import AppKit
     func applicationWillTerminate(_ notification: Notification) {
         model.stopMonitoring()
         observers.forEach(NotificationCenter.default.removeObserver)
+        DistributedNotificationCenter.default().removeObserver(self, name: ClientVersionRequests.notification, object: nil)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

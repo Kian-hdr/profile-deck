@@ -36,7 +36,7 @@ struct ClientVersionsView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(build.label).font(.headline)
                                 Text("\(build.codexVersion) · \(build.architecture)").font(.caption).foregroundStyle(.secondary)
-                                Label("OpenAI signature verified", systemImage: "checkmark.shield").font(.caption2).foregroundStyle(.secondary)
+                                Label("Signature checked \(build.verifiedAt.formatted(date: .abbreviated, time: .shortened))", systemImage: "checkmark.shield").font(.caption2).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Button { selected = build } label: {
@@ -58,6 +58,8 @@ struct ClientVersionsView: View {
                                 Text("Qualified \(date.formatted(date: .abbreviated, time: .shortened))").font(.caption2).foregroundStyle(.secondary)
                             }
                             Spacer()
+                            Button("Verify", systemImage: "checkmark.shield") { run { try await model.verifyClientBuild(id: build.id) } }
+                                .disabled(busy || model.isDemo)
                             Menu("Test Execution", systemImage: "terminal") {
                                 ForEach(model.deck.profiles.filter { $0.clientVersionID == build.id }) { profile in
                                     Button(profile.name) { run { _ = try await model.probeClientVersion(profile) } }

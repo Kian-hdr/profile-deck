@@ -454,7 +454,7 @@ private enum VersionTool: String, CaseIterable {
             properties = ["version": string]; readOnly = false
         case .verify:
             description = "Revalidate the signature and exact identity of a retained version. This is not a behavior probe."
-            properties = ["version_id": versionID]; readOnly = true
+            properties = ["version_id": versionID]; readOnly = false
         case .qualify:
             description = "Record a user-authorized qualification observation for the specified retained build."
             properties = ["version_id": versionID, "status": ["type": "string", "enum": ClientQualification.allCases.map(\.rawValue)], "note": string]; readOnly = false
@@ -498,9 +498,7 @@ private enum VersionTool: String, CaseIterable {
         case .download:
             return try await object(library.download(version: text("version", arguments)))
         case .verify:
-            let build = try library.build(id: text("version_id", arguments))
-            let check = try library.inspect(URL(fileURLWithPath: build.bundlePath), source: build.source)
-            guard check.id == build.id else { throw ClientLibraryError(message: "The retained signed bundle identity changed.") }
+            let build = try library.verify(id: text("version_id", arguments))
             return ["version": try object(build), "signatureVerified": true, "behaviorVerified": false]
         case .qualify:
             guard let status = ClientQualification(rawValue: try text("status", arguments)) else { throw ClientLibraryError(message: "Unknown qualification status.") }

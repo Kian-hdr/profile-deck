@@ -73,6 +73,7 @@ struct RuntimeSnapshot: Codable, Sendable {
     var pid: Int32?
     var processStart: String?
     var appVersion: String?
+    var clientVersionMatches: Bool?
     var windows: [NativeWindow] = []
     var capabilities: [Capability] = []
     var checkedAt = Date()
@@ -80,7 +81,7 @@ struct RuntimeSnapshot: Codable, Sendable {
 
     func hasSameDisplayState(as other: Self) -> Bool {
         profileID == other.profileID && state == other.state && pid == other.pid
-            && processStart == other.processStart && appVersion == other.appVersion
+            && processStart == other.processStart && appVersion == other.appVersion && clientVersionMatches == other.clientVersionMatches
             && windows == other.windows && detail == other.detail
             && capabilities.count == other.capabilities.count
             && zip(capabilities, other.capabilities).allSatisfy {
