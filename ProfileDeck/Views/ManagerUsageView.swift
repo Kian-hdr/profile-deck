@@ -68,10 +68,8 @@ struct ManagerUsageView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 20) {
                 cost("Today", value: spend.currentDayAvailable ? spend.todayUSD : nil, currency: spend.currency)
-                Divider().frame(height: 32)
                 cost("This month", value: dashboardMonth?.monthSpendUSD ?? spend.monthUSD, currency: spend.currency)
                 if spend.showsCreditBalance {
-                    Divider().frame(height: 32)
                     cost("Credit balance", value: spend.dashboardBilling?.creditUSD, currency: spend.currency)
                 }
                 Spacer(minLength: 0)

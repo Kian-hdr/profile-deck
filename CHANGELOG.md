@@ -1,10 +1,10 @@
 # Changelog
 
-## 0.4.0 (build 64, local candidate)
+## 0.4.0 (build 65, local candidate)
 
 - Retain and verify multiple signed ChatGPT desktop builds, with bundled Codex version and editable qualification records.
 - Select Latest or a recent/typed version in Add or Edit Profile; missing verified releases download automatically. Existing profiles queue version changes until the next safe open with a same-account recovery copy; Versions shows their assignments, names and qualification.
-- Use a native editable version combo box, grouped profile account rows, system usage controls, and a version-first split-view with associated profiles.
+- Use a native editable version combo box, grouped profile account rows, system usage controls, and single-column version disclosures with associated profiles.
 - Expose version operations, guarded profile lifecycle requests and read-only execution probes through the local MCP.
 
 

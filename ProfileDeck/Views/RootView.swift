@@ -84,7 +84,6 @@ struct RootView: View {
         } else if !profiles.isEmpty {
             ScrollViewReader { scroll in
                 profileList
-                    .listStyle(.plain)
                     .accessibilityLabel("Profiles")
                     .focusable()
                     .focused($listFocused)
@@ -117,35 +116,40 @@ struct RootView: View {
     }
 
     @ViewBuilder private var profileList: some View {
-        if #available(macOS 27, *) {
-            List {
-                profileRows.reorderable()
-            }
-            .reorderContainer(for: Profile.self) { difference in
-                guard let id = difference.sources.first else { return }
-                switch difference.destination.position {
-                case .before(let next): reorder(id, before: next)
-                case .end: reorder(id, before: nil)
-                }
-            }
-        } else {
-            List {
-                profileRows.onMove(perform: reorder)
+        ScrollView {
+            if #available(macOS 27, *) {
+                LazyVStack(spacing: 10) { profileRows.reorderable() }
+                    .reorderContainer(for: Profile.self) { difference in
+                        guard let id = difference.sources.first else { return }
+                        switch difference.destination.position {
+                        case .before(let next): reorder(id, before: next)
+                        case .end: reorder(id, before: nil)
+                        }
+                    }
+                    .padding(16)
+            } else {
+                LazyVStack(spacing: 10) {
+                    ForEach(profiles) { profile in
+                        profileCard(profile)
+                            .dropDestination(for: String.self) { values, _ in
+                                guard let text = values.first, let source = UUID(uuidString: text), source != profile.id,
+                                      profiles.contains(where: { $0.id == source }) else { return false }
+                                reorder(source, before: profile.id); return true
+                            }
+                    }
+                }.padding(16)
             }
         }
     }
 
     private var profileRows: some DynamicViewContent {
-        ForEach(profiles) { profile in
-            profileRow(profile)
-                .id(profile.id)
-                .modifier(ProfileRowHighlight(
-                    keyboardFocused: listFocused && navigatingWithKeyboard && selectedProfileID == profile.id
-                ))
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-        }
+        ForEach(profiles) { profile in profileCard(profile) }
+    }
+
+    private func profileCard(_ profile: Profile) -> some View {
+        profileRow(profile)
+            .id(profile.id)
+            .modifier(ProfileRowHighlight(keyboardFocused: listFocused && navigatingWithKeyboard && selectedProfileID == profile.id))
     }
 
     private func profileRow(_ profile: Profile) -> some View {
@@ -159,10 +163,7 @@ struct RootView: View {
         return GroupBox {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.caption2).foregroundStyle(.tertiary)
-                        .help("Drag to reorder")
-                        .accessibilityHidden(true)
+                    dragHandle(for: profile)
                     ManagerProfileAvatar(profile: profile)
                     VStack(alignment: .leading, spacing: 5) {
                         Text(profile.name).font(.headline).lineLimit(1)
@@ -180,18 +181,18 @@ struct RootView: View {
                     }
                     Spacer(minLength: 12)
                     HStack(spacing: 8) {
-                        Button("Edit") { editingProfile = profile }
-                            .buttonStyle(.bordered).controlSize(.small)
+                        Button { editingProfile = profile } label: { Label("Edit", systemImage: "pencil") }
+                            .buttonStyle(.bordered).controlSize(.regular)
                             .disabled(state == .closing)
                             .accessibilityLabel("Edit \(profile.name)")
                         if running || state == .closing {
-                            Button("Quit") { quittingProfile = profile }
-                                .buttonStyle(.bordered).controlSize(.small).disabled(!running)
+                            Button { quittingProfile = profile } label: { Label("Quit", systemImage: "power") }
+                                .buttonStyle(.bordered).controlSize(.regular).disabled(!running)
                                 .accessibilityLabel("Quit \(profile.name)")
                         }
-                        let primary = Button(actionTitle) {
+                        let primary = Button {
                             if pendingRestart { model.restartWithSelectedVersion(profile) } else { activate(profile) }
-                        }
+                        } label: { Label(actionTitle, systemImage: pendingRestart ? "arrow.clockwise" : "arrow.up.right") }
                         .controlSize(.regular)
                         .disabled(transitioning)
                         .accessibilityLabel("\(actionTitle) \(profile.name)")
@@ -200,7 +201,6 @@ struct RootView: View {
                     }.fixedSize(horizontal: true, vertical: false)
                 }
                 if hasDetailedUsage {
-                    Divider()
                     ManagerUsageView(profile: profile, snapshot: snapshot)
                         .padding(.leading, 56)
                 }
@@ -236,6 +236,14 @@ struct RootView: View {
             Button("Remove Registration…", role: .destructive) { removingProfile = profile }
                 .disabled(transitioning)
         }
+    }
+
+    @ViewBuilder private func dragHandle(for profile: Profile) -> some View {
+        let handle = Image(systemName: "line.3.horizontal")
+            .font(.caption).foregroundStyle(.tertiary)
+            .help("Drag to reorder").accessibilityHidden(true)
+        if #available(macOS 27, *) { handle }
+        else { handle.draggable(profile.id.uuidString) }
     }
 
     private func selectAdjacent(_ offset: Int) -> KeyPress.Result {
@@ -307,25 +315,15 @@ struct RootView: View {
 
 private struct ProfileRowHighlight: ViewModifier {
     let keyboardFocused: Bool
-    @State private var hovering = false
 
     func body(content: Content) -> some View {
-        content
-            .onHover { hovering = $0 }
-            .background {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(hovering ? ProfileHighlight.fill : .clear)
-                    .padding(.horizontal, -6)
+        content.overlay {
+            if keyboardFocused {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
                     .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
-            .overlay {
-                if keyboardFocused {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(Color.accentColor, lineWidth: 2)
-                        .padding(.horizontal, -6)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
+        }
     }
 }

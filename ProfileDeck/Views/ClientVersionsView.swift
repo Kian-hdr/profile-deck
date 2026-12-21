@@ -13,47 +13,31 @@ struct ClientVersionsView: View {
     private var selectedBuild: ClientBuild? { model.clientBuilds.first { $0.id == selection } }
 
     var body: some View {
-        HSplitView {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Versions").font(.headline)
-                    Spacer()
-                    Menu {
-                        Button("Import local app…") { importing = true }
-                    } label: { Image(systemName: "ellipsis.circle") }
-                        .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
-                        .accessibilityLabel("Version library options")
-                        .disabled(busy || model.isDemo)
-                }.padding(.horizontal, 12).padding(.top, 12)
-                List(model.clientBuilds, selection: $selection) { build in
-                    HStack(spacing: 8) {
-                        Image(systemName: build.qualification.symbol)
-                            .foregroundStyle(qualificationColor(build.qualification))
-                            .font(.system(size: 15))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(build.label).font(.subheadline.weight(.medium)).lineLimit(1)
-                            let count = profiles(for: build).count
-                            Text("\(count) \(count == 1 ? "profile" : "profiles")").font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                    }.tag(build.id).padding(.vertical, 5)
-                }.listStyle(.sidebar)
-                    .scrollContentBackground(.hidden)
-            }.frame(minWidth: 172, idealWidth: 206, maxWidth: 230)
-                .background(.regularMaterial)
-            if let build = selectedBuild {
-                ScrollView {
-                    versionDetail(build).padding(20).frame(maxWidth: 760)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(minWidth: 390, maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 0) {
+            HStack {
+                Text("Installed versions").font(.headline)
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                Menu {
+                    Button("Import local app…", systemImage: "square.and.arrow.down") { importing = true }
+                } label: { Image(systemName: "ellipsis.circle") }
+                    .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+                    .accessibilityLabel("Version library options")
+                    .disabled(busy || model.isDemo)
+            }.padding(.horizontal, 20).padding(.top, 16)
+            if let error { Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 20) }
+            if model.clientBuilds.isEmpty {
+                ContentUnavailableView("No installed versions", systemImage: "shippingbox", description: Text("Choose a version in Add or Edit Profile to download it."))
             } else {
-                ContentUnavailableView("No version selected", systemImage: "square.stack.3d.up", description: Text("Choose a retained build, or select a version in Add Profile."))
-                    .frame(minWidth: 390, maxWidth: .infinity, maxHeight: .infinity)
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(model.clientBuilds) { build in versionCard(build) }
+                    }.padding(16)
+                }
             }
         }
-        .task { await model.refreshClientBuilds(); reconcileSelection() }
-        .onChange(of: model.clientBuilds) { _, _ in reconcileSelection() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await model.refreshClientBuilds(); reconcileSelection() } }
+        .task { await model.refreshClientBuilds() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await model.refreshClientBuilds() } }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.applicationBundle]) { result in
             switch result {
             case .success(let url): run { let build = try await model.importClientBuild(url); selection = build.id }
@@ -63,8 +47,30 @@ struct ClientVersionsView: View {
         .sheet(item: $editing) { build in BuildQualificationEditor(build: build, model: model) }
     }
 
-    private func reconcileSelection() {
-        if !model.clientBuilds.contains(where: { $0.id == selection }) { selection = model.clientBuilds.first?.id }
+    private func versionCard(_ build: ClientBuild) -> some View {
+        let linked = profiles(for: build)
+        return GroupBox {
+            DisclosureGroup(isExpanded: Binding(get: { selection == build.id }, set: { expanded in selection = expanded ? build.id : nil })) {
+                versionDetail(build, linked: linked)
+                    .padding(.leading, 4)
+                    .padding(.top, 14)
+            } label: {
+                HStack(alignment: .center, spacing: 12) {
+                    Image(systemName: "macwindow")
+                        .font(.system(size: 26, weight: .regular)).foregroundStyle(.secondary)
+                        .frame(width: 36, height: 36).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(build.label).font(.headline).lineLimit(1)
+                        let codex = build.codexVersion.replacingOccurrences(of: "codex-cli ", with: "")
+                        Text("\(build.customName == nil ? "" : build.version + " · ")Codex \(codex) · \(linked.count) \(linked.count == 1 ? "profile" : "profiles")")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Label(build.qualification.rawValue, systemImage: build.qualification.symbol)
+                        .font(.caption).foregroundStyle(qualificationColor(build.qualification)).lineLimit(1)
+                }.padding(.vertical, 7)
+            }.padding(5)
+        }
     }
 
     private func profiles(for build: ClientBuild) -> [Profile] {
@@ -78,97 +84,71 @@ struct ClientVersionsView: View {
         }
     }
 
-    private func versionDetail(_ build: ClientBuild) -> some View {
-        let linked = profiles(for: build)
-        return VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(build.label).font(.title2.weight(.semibold))
-                    if build.customName != nil { Text(build.version).font(.subheadline).foregroundStyle(.secondary) }
-                    Label(build.qualification.rawValue, systemImage: build.qualification.symbol)
-                        .font(.subheadline).foregroundStyle(qualificationColor(build.qualification))
-                }
+    private func versionDetail(_ build: ClientBuild, linked: [Profile]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Profiles").font(.subheadline.weight(.semibold))
                 Spacer()
-                Button("Edit…") { editing = build }.buttonStyle(.bordered)
-                if busy { ProgressView().controlSize(.small) }
-            }
-            if let error { Text(error).font(.caption).foregroundStyle(.red) }
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack { Text("Codex"); Spacer(); Text(build.codexVersion.replacingOccurrences(of: "codex-cli ", with: "")).foregroundStyle(.secondary) }
-                    Divider()
-                    HStack { Text("Build"); Spacer(); Text(build.build).foregroundStyle(.secondary) }
-                    Divider()
-                    HStack {
-                        Label("Signature", systemImage: "checkmark.shield")
-                        Spacer()
-                        Text(build.verifiedAt.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
+                Menu {
+                    ForEach(model.deck.profiles) { profile in
+                        Button(profile.name) { run { try await model.selectVersion(for: profile.id, retainedID: build.id) } }
+                            .disabled(profile.clientVersionID == build.id && profile.pendingClientVersion == nil)
                     }
-                }.font(.subheadline).padding(4)
+                } label: { Label("Assign to", systemImage: "person.crop.circle.badge.plus") }
+                    .fixedSize().disabled(busy || model.isDemo)
+                Button { createProfile(build) } label: { Label("New Profile", systemImage: "plus") }
+                    .buttonStyle(.borderedProminent).disabled(busy || model.isDemo)
             }
-            VStack(alignment: .leading, spacing: 10) {
+            if linked.isEmpty { Text("No profiles assigned").font(.caption).foregroundStyle(.secondary) }
+            else {
+                VStack(spacing: 10) {
+                    ForEach(linked) { profile in
+                        HStack(spacing: 10) {
+                            ManagerProfileAvatar(profile: profile, size: 24)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(profile.name).font(.subheadline.weight(.medium))
+                                if profile.pendingClientVersion == build.id { Text("On next open").font(.caption).foregroundStyle(.secondary) }
+                                else { Text(model.runtime[profile.id]?.state.rawValue ?? "Unknown").font(.caption).foregroundStyle(model.runtime[profile.id]?.state == .open ? Color.green : .secondary) }
+                            }
+                            Spacer(minLength: 4)
+                            Button {
+                                if profile.pendingClientVersion == build.id { model.restartWithSelectedVersion(profile) } else { model.activateProfile(profile) }
+                            } label: {
+                                let action = profile.pendingClientVersion == build.id && model.runtime[profile.id]?.state == .open ? "Restart" : model.runtime[profile.id]?.state == .open ? "Switch To" : "Open"
+                                Label(action, systemImage: action == "Restart" ? "arrow.clockwise" : "arrow.up.right")
+                            }.buttonStyle(.bordered).controlSize(.regular)
+                                .disabled(model.processState(for: profile.id)?.isTransitioning == true)
+                        }
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                if !build.qualificationNote.isEmpty {
+                    Text(build.qualificationNote).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                }
+                if let probe = build.lastProbe {
+                    Label(probe.passed ? "Execution probe passed" : "Execution probe incomplete", systemImage: probe.passed ? "checkmark.circle" : "exclamationmark.circle")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 HStack {
-                    Text("Profiles").font(.headline)
+                    Text("Build \(build.build) · Signature verified \(build.verifiedAt.formatted(date: .abbreviated, time: .omitted))")
+                        .font(.caption2).foregroundStyle(.secondary)
                     Spacer()
-                    Menu("Assign to…") {
-                        ForEach(model.deck.profiles) { profile in
-                            Button(profile.name) { run { try await model.selectVersion(for: profile.id, retainedID: build.id) } }
-                                .disabled(profile.clientVersionID == build.id && profile.pendingClientVersion == nil)
+                    Button { editing = build } label: { Label("Edit", systemImage: "pencil") }
+                        .buttonStyle(.bordered).controlSize(.regular)
+                    Menu {
+                        Button("Verify Signature", systemImage: "checkmark.shield") { run { try await model.verifyClientBuild(id: build.id) } }
+                        Menu("Test Execution") {
+                            ForEach(linked.filter { $0.clientVersionID == build.id }) { profile in
+                                Button(profile.name) { run { _ = try await model.probeClientVersion(profile) } }
+                                    .disabled(model.runtime[profile.id]?.state != .closed)
+                            }
                         }
-                    }.fixedSize().disabled(busy || model.isDemo)
-                    Button("New Profile", systemImage: "plus") { createProfile(build) }
-                        .buttonStyle(.borderedProminent).disabled(busy || model.isDemo)
-                }
-                GroupBox {
-                    VStack(spacing: 0) {
-                        if linked.isEmpty {
-                            Text("No profiles assigned").foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                        }
-                        ForEach(linked) { profile in
-                            if profile.id != linked.first?.id { Divider().padding(.leading, 42) }
-                            HStack(spacing: 9) {
-                                ManagerProfileAvatar(profile: profile, size: 24)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(profile.name).font(.subheadline.weight(.medium))
-                                    if profile.pendingClientVersion == build.id { Text("On next open").font(.caption).foregroundStyle(.secondary) }
-                                    else { Text(model.runtime[profile.id]?.state.rawValue ?? "Unknown").font(.caption).foregroundStyle(model.runtime[profile.id]?.state == .open ? Color.green : .secondary) }
-                                }
-                                Spacer(minLength: 4)
-                                Button(profile.pendingClientVersion == build.id && model.runtime[profile.id]?.state == .open ? "Restart" : model.runtime[profile.id]?.state == .open ? "Switch To" : "Open") {
-                                    if profile.pendingClientVersion == build.id { model.restartWithSelectedVersion(profile) } else { model.activateProfile(profile) }
-                                }.buttonStyle(.bordered).controlSize(.small)
-                                    .disabled(model.processState(for: profile.id)?.isTransitioning == true)
-                            }.padding(9)
-                        }
-                    }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                        .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Version tools")
                 }
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Qualification").font(.headline)
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 9) {
-                        if !build.qualificationNote.isEmpty { Text(build.qualificationNote).font(.subheadline).foregroundStyle(.secondary) }
-                        if let date = build.qualifiedAt { Text("Updated \(date.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary) }
-                        if let probe = build.lastProbe {
-                            Label(probe.passed ? "Execution probe passed" : "Execution probe incomplete", systemImage: probe.passed ? "checkmark.circle" : "exclamationmark.circle")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        HStack {
-                            Button("Verify Signature") { run { try await model.verifyClientBuild(id: build.id) } }
-                                .controlSize(.small)
-                            Spacer()
-                            Menu("Test Execution") {
-                                ForEach(linked.filter { $0.clientVersionID == build.id }) { profile in
-                                    Button(profile.name) { run { _ = try await model.probeClientVersion(profile) } }
-                                        .disabled(model.runtime[profile.id]?.state != .closed)
-                                }
-                            }.controlSize(.small).disabled(busy || model.isDemo || !linked.contains(where: { $0.clientVersionID == build.id }))
-                        }
-                    }.padding(4).frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(.horizontal, 8).padding(.bottom, 5)
     }
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
