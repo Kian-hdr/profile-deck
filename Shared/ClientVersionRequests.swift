@@ -4,7 +4,7 @@ import Darwin
 /// The bridge queues lifecycle requests for the running manager, which remains
 /// the sole writer of the profile registry. A receipt describes actual progress.
 struct ClientVersionRequest: Codable, Identifiable, Sendable, Equatable {
-    enum Action: String, Codable, Sendable { case create, open, quit, probe }
+    enum Action: String, Codable, Sendable { case create, select, open, quit, probe }
     var id: UUID
     var callerID: UUID
     var action: Action

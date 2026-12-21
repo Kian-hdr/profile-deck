@@ -23,7 +23,8 @@ struct ClientBuild: Codable, Identifiable, Hashable, Sendable {
     var qualificationNote: String = ""
     var qualifiedAt: Date?
     var lastProbe: ClientVersionProbe?
-    var label: String { "ChatGPT \(version) (\(build))" }
+    var customName: String?
+    var label: String { customName.flatMap { $0.isEmpty ? nil : $0 } ?? version }
 }
 
 struct ClientVersionProbe: Codable, Hashable, Sendable {
@@ -126,6 +127,40 @@ struct ClientVersionLibrary: Sendable {
         }
     }
 
+    static func recentVersions() async throws -> [String] {
+        guard let url = URL(string: "https://persistent.oaistatic.com/codex-app-prod/appcast.xml") else { return [] }
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 12))
+        guard (response as? HTTPURLResponse)?.statusCode == 200, response.url == url, data.count < 1_048_576,
+              let xml = String(data: data, encoding: .utf8) else { throw ClientLibraryError(message: "Recent versions are unavailable.") }
+        return recentVersions(in: xml)
+    }
+
+    static func recentVersions(in xml: String) -> [String] {
+        let pattern = #"https://persistent\.oaistatic\.com/codex-app-prod/ChatGPT-darwin-arm64-([0-9]{2}\.[0-9]{3,4}\.[0-9]{4,6})\.zip"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        var seen = Set<String>()
+        return regex.matches(in: xml, range: NSRange(xml.startIndex..., in: xml)).compactMap { match in
+            guard let range = Range(match.range(at: 1), in: xml) else { return nil }
+            let version = String(xml[range]); return seen.insert(version).inserted ? version : nil
+        }
+    }
+
+    static func suggestions(_ versions: [String], query: String) -> [String] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let sorted = Array(Set(versions)).sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+        guard !query.isEmpty, query != "latest" else { return sorted }
+        return sorted.sorted { left, right in
+            func rank(_ candidate: String) -> Int {
+                if candidate == query { return 10_000 }
+                if candidate.hasPrefix(query) { return 9_000 }
+                if candidate.contains(query) { return 8_000 }
+                return zip(candidate, query).prefix { $0 == $1 }.count
+            }
+            let l = rank(left), r = rank(right)
+            return l == r ? left.compare(right, options: .numeric) == .orderedDescending : l > r
+        }
+    }
+
     static func downloadURL(version: String) throws -> URL {
         guard version.range(of: #"^[0-9]{2}\.[0-9]{3,4}\.[0-9]{4,6}$"#, options: .regularExpression) != nil,
               let url = URL(string: "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-darwin-arm64-\(version).zip") else {
@@ -136,15 +171,17 @@ struct ClientVersionLibrary: Sendable {
 
     func download(version: String) async throws -> ClientBuild {
         let url = try Self.downloadURL(version: version)
-        let (downloaded, response) = try await URLSession.shared.download(from: url)
-        defer { try? files.removeItem(at: downloaded) }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              response.url == url else { throw ClientLibraryError(message: "The official download did not return the requested version.") }
+        if let existing = try list().first(where: { $0.version == version }) { return try verify(id: existing.id) }
         try files.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let stage = root.appendingPathComponent(".download-\(UUID().uuidString)", isDirectory: true)
         try files.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? files.removeItem(at: stage) }
-        _ = try Self.run("/usr/bin/ditto", ["-x", "-k", downloaded.path, stage.path], timeout: 180)
+        let archive = stage.appendingPathComponent("official.zip")
+        // Keep the large transfer bounded and off the manager's UI actor.
+        _ = try await Task.detached(priority: .utility) {
+            try Self.run("/usr/bin/curl", ["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15", "--max-time", "300", "--retry", "1", "--output", archive.path, url.absoluteString], timeout: 330)
+        }.value
+        _ = try Self.run("/usr/bin/ditto", ["-x", "-k", archive.path, stage.path], timeout: 180)
         let bundle = stage.appendingPathComponent("ChatGPT.app")
         let candidate = try inspect(bundle, source: url.absoluteString)
         guard candidate.version == version else { throw ClientLibraryError(message: "The downloaded bundle version does not match the request.") }
@@ -165,12 +202,13 @@ struct ClientVersionLibrary: Sendable {
         }
     }
 
-    func qualify(id: String, status: ClientQualification, note: String) throws -> ClientBuild {
+    func qualify(id: String, status: ClientQualification, note: String, name: String? = nil) throws -> ClientBuild {
         guard note.count <= 4_000 else { throw ClientLibraryError(message: "Keep the qualification note under 4,000 characters.") }
         return try locked {
             var record = try build(id: id)
             // All statuses remain explicitly attributed to a manual observation.
             record.qualification = status
+            if let name { record.customName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : String(name.prefix(80)) }
             record.qualificationNote = note
             record.qualifiedAt = Date()
             let metadata = root.appendingPathComponent(id).appendingPathComponent("build.json")

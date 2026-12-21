@@ -11,7 +11,8 @@ struct ProfileEditor: View {
     @State private var data = ""
     @State private var adopting = false
     @State private var automaticSharing = true
-    @State private var clientVersionID: String?
+    @State private var versionText = "Latest"
+    @State private var initialVersionText = "Latest"
     @State private var busy = false
     @State private var error: String?
     @FocusState private var nameFocused: Bool
@@ -51,24 +52,46 @@ struct ProfileEditor: View {
                     }
                 }
             }
-            if existing == nil {
-                Picker("ChatGPT version", selection: $clientVersionID) {
-                    Text("System installation").tag(String?.none)
-                    ForEach(model.clientBuilds) { build in
-                        Text("\(build.version) · \(build.qualification.rawValue)").tag(Optional(build.id))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Text("Version").frame(width: 88, alignment: .leading)
+                    HStack(spacing: 4) {
+                        TextField("Latest", text: $versionText)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Version")
+                        Menu {
+                            Button("Latest") { versionText = "Latest" }
+                            Divider()
+                            ForEach(ClientVersionLibrary.suggestions(model.availableClientVersions, query: versionText).prefix(10), id: \.self) { value in
+                                Button {
+                                    versionText = value
+                                } label: {
+                                    if let build = model.clientBuilds.first(where: { $0.version == value }) {
+                                        Label(build.customName.map { "\($0) · \(value)" } ?? value, systemImage: build.qualification.symbol)
+                                    } else { Text(value) }
+                                }
+                            }
+                        } label: { Image(systemName: "chevron.down").frame(width: 20) }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .accessibilityLabel("Recent versions")
                     }
                 }
-                .disabled(adopting)
-                if let buildID = clientVersionID, let build = model.clientBuilds.first(where: { $0.id == buildID }) {
-                    Text("\(build.codexVersion) · build \(build.build)")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text("A separate profile will preserve your existing chats and account data.")
-                        .font(.caption).foregroundStyle(.secondary)
+                if !versionText.isEmpty, versionText != "Latest", !model.availableClientVersions.contains(versionText),
+                   let offered = ClientVersionLibrary.suggestions(model.availableClientVersions, query: versionText).first,
+                   offered != versionText {
+                    Button("Suggested: \(offered)") { versionText = offered }
+                        .buttonStyle(.plain).foregroundStyle(.tint).font(.caption)
+                        .padding(.leading, 98)
                 }
-            } else if let existing {
-                LabeledContent("ChatGPT version", value: model.versionLabel(for: existing) ?? "System installation")
-                Text("Create a new profile to use a different build with independent chat storage.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let selected = model.resolveVersionChoice(versionText), let build = model.clientBuilds.first(where: { $0.version == selected }) {
+                    Label(build.qualification.rawValue, systemImage: build.qualification.symbol)
+                        .font(.caption).foregroundStyle(.secondary).padding(.leading, 98)
+                }
+                if existing != nil && model.resolveVersionChoice(versionText) != initialVersionText {
+                    Text("Applies after normal close, with a recovery copy.")
+                        .font(.caption).foregroundStyle(.secondary).padding(.leading, 98)
+                }
             }
             Toggle("Automatically connect shared resources", isOn: $automaticSharing)
                 .help("Connect shared skills and eligible integrations to this profile.")
@@ -100,13 +123,12 @@ struct ProfileEditor: View {
         .frame(width: 440)
         .disabled(busy)
         .interactiveDismissDisabled(busy)
-        .task { await model.refreshClientBuilds() }
-        .onChange(of: adopting) { _, value in if value { clientVersionID = nil } }
-        .onChange(of: clientVersionID) { _, value in if value != nil { automaticSharing = false } }
+        .task { await model.refreshVersionSuggestions() }
         .onAppear {
-            clientVersionID = preferredVersionID
+            let initial = existing.map { model.selectedVersionText(for: $0) } ?? model.clientBuilds.first(where: { $0.id == preferredVersionID })?.version ?? "Latest"
+            versionText = initial; initialVersionText = model.resolveVersionChoice(initial) ?? initial
             name = existing?.name ?? ""
-            automaticSharing = existing?.automaticallySharesResources ?? (preferredVersionID == nil)
+            automaticSharing = existing?.automaticallySharesResources ?? (initial == "Latest")
             if let existing {
                 accent = ProfileAccent(rawValue: existing.color) ?? .blue
             } else {
@@ -125,7 +147,8 @@ struct ProfileEditor: View {
 
     private var valid: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (!adopting || (home.hasPrefix("/") && data.hasPrefix("/") && home != data))
+            && model.resolveVersionChoice(versionText) != nil
+            && (!adopting || (home.hasPrefix("/") && data.hasPrefix("/") && home != data && model.resolveVersionChoice(versionText) == "Latest"))
     }
 
     private func save() {
@@ -135,7 +158,12 @@ struct ProfileEditor: View {
         Task {
             defer { busy = false }
             do {
+                guard let choice = model.resolveVersionChoice(versionText) else { throw DeckError.message("Choose a release version.") }
                 if let existing {
+                    if choice != initialVersionText {
+                        let selected = try await model.prepareVersionChoice(choice)
+                        try await model.selectVersion(for: existing.id, retainedID: selected)
+                    }
                     guard var profile = model.deck.profiles.first(where: { $0.id == existing.id }) else {
                         throw DeckError.message("This profile was removed while its editor was open.")
                     }
@@ -145,9 +173,10 @@ struct ProfileEditor: View {
                     model.update(profile)
                     dismiss()
                 } else {
+                    let selected = try await model.prepareVersionChoice(choice)
                     let profile = try await model.addProfile(name: name, authMode: .subscription,
                         homePath: adopting ? home : "", dataPath: adopting ? data : "", adoptExisting: adopting,
-                        color: accent.rawValue, automaticSharing: automaticSharing, clientVersionID: clientVersionID)
+                        color: accent.rawValue, automaticSharing: automaticSharing, clientVersionID: selected)
                     dismiss()
                     if profile.createdByDeck { model.open(profile) }
                 }

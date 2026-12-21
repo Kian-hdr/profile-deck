@@ -25,6 +25,7 @@ import OSLog
     var sharing: [UUID:SharedInspection] = [:]
     var candidates: [Profile] = []
     var clientBuilds: [ClientBuild] = []
+    var recentClientVersions: [String] = []
     var versionProbeResults: [UUID: String] = [:]
     @ObservationIgnored private var drainingVersionRequests = false
     var clientVersionLibrary: ClientVersionLibrary { ClientVersionLibrary(managerDirectory: storageDirectory) }
@@ -450,6 +451,7 @@ import OSLog
         opening.insert(profile.id)
         Task { defer { opening.remove(profile.id) }
             do {
+                let profile = try await applyPendingVersion(profile)
                 if profile.createdByDeck, (await native.inspect(profile: profile)).state == .closed {
                     try await Self.prepareOwnedDirectories(profile)
                     if let bootstrap = try await shared.prepareNewProfileSources(profile: profile, world: deck.world) {
@@ -485,6 +487,22 @@ import OSLog
             }
         }
     }
+    func restartWithSelectedVersion(_ profile: Profile) {
+        guard let current = deck.profiles.first(where: { $0.id == profile.id }), current.pendingClientVersion != nil else { activateProfile(profile); return }
+        guard processState(for: profile.id)?.isTransitioning != true else { return }
+        if processState(for: profile.id) != .open { open(current); return }
+        requestQuit(current)
+        Task {
+            do {
+                try await waitForVersionOperation(current, state: .closed)
+                guard let updated = deck.profiles.first(where: { $0.id == current.id }), updated.pendingClientVersion == current.pendingClientVersion else { return }
+                // The native quit operation owns its transition until it reconciles.
+                for _ in 0..<50 where processState(for: current.id) == .closing { try await Task.sleep(for: .milliseconds(100)) }
+                open(updated)
+            } catch { report(error) }
+        }
+    }
+
     func activateProfile(_ profile: Profile) {
         guard !isPreparingToQuit else { return }
         guard storageAvailable, !isDemo else { return }
@@ -586,6 +604,10 @@ import OSLog
                     guard let name = request.name, let versionID = request.versionID else { throw DeckError.message("Choose a version and profile name.") }
                     let profile = try await addProfile(name: name, authMode: .subscription, homePath: "", dataPath: "", adoptExisting: false, automaticSharing: false, clientVersionID: versionID)
                     profileID = profile.id; detail = "Created an isolated profile with the retained version. Use Open to start it."
+                case .select:
+                    guard let target = request.profileID, let selected = request.versionID else { throw DeckError.message("Choose a target profile and version.") }
+                    try await selectVersion(for: target, retainedID: selected == "latest" ? nil : selected)
+                    profileID = target; detail = "Version selection saved. It applies when the profile next opens after a normal close."
                 case .open, .quit, .probe:
                     guard let profile = deck.profiles.first(where: { $0.id == request.profileID && $0.localThreadLinksEnabled != false }) else { throw DeckError.message("The target profile is unavailable.") }
                     profileID = profile.id
@@ -602,7 +624,7 @@ import OSLog
                         detail = "The verified client exited normally."
                     case .probe:
                         detail = try await probeClientVersion(profile)
-                    case .create: throw DeckError.message("Invalid request.")
+                    case .create, .select: throw DeckError.message("Invalid request.")
                     }
                 }
                 try queue.finish(request, succeeded: true, detail: detail, profileID: profileID)
@@ -661,6 +683,86 @@ import OSLog
         return detail
     }
 
+    func refreshVersionSuggestions() async {
+        await refreshClientBuilds()
+        if !isDemo, recentClientVersions.isEmpty {
+            let recent = try? await ClientVersionLibrary.recentVersions()
+            if let recent { recentClientVersions = recent }
+        }
+    }
+
+    var availableClientVersions: [String] {
+        Array(Set(recentClientVersions + clientBuilds.map(\.version))).sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+    }
+
+    func resolveVersionChoice(_ input: String) -> String? {
+        let query = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if query.isEmpty || query.caseInsensitiveCompare("Latest") == .orderedSame { return "Latest" }
+        if let alias = clientBuilds.first(where: { $0.customName?.caseInsensitiveCompare(query) == .orderedSame }) { return alias.version }
+        if (try? ClientVersionLibrary.downloadURL(version: query)) != nil { return query }
+        guard query.range(of: #"^[0-9.]+$"#, options: .regularExpression) != nil else { return nil }
+        return ClientVersionLibrary.suggestions(availableClientVersions, query: query).first
+    }
+
+    func selectedVersionText(for profile: Profile) -> String {
+        if profile.pendingClientVersion == "latest" { return "Latest" }
+        let id = profile.pendingClientVersion ?? profile.clientVersionID
+        if let id, let build = clientBuilds.first(where: { $0.id == id }) { return build.version }
+        if id != nil, let version = Bundle(path: profile.appPath)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String { return version }
+        return "Latest"
+    }
+
+    /// Download in the background only if the chosen desktop version isn't already retained.
+    func prepareVersionChoice(_ choice: String) async throws -> String? {
+        if choice == "Latest" { return nil }
+        let library = clientVersionLibrary
+        if let stored = try library.list().first(where: { $0.version == choice }) { return stored.id }
+        let installed = URL(fileURLWithPath: "/Applications/ChatGPT.app")
+        if Bundle(url: installed)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == choice {
+            return try await importClientBuild(installed).id
+        }
+        return try await downloadClientBuild(version: choice).id
+    }
+
+    func selectVersion(for profileID: UUID, retainedID: String?) async throws {
+        try requireLiveOperation()
+        guard let index = deck.profiles.firstIndex(where: { $0.id == profileID }), processState(for: profileID)?.isTransitioning != true else { throw DeckError.message("Wait for the profile's current open or quit operation to finish.") }
+        if let retainedID { _ = try clientVersionLibrary.build(id: retainedID) }
+        let selected = retainedID ?? "latest"
+        let current = deck.profiles[index].clientVersionID ?? "latest"
+        let old = deck.profiles[index].pendingClientVersion
+        deck.profiles[index].pendingClientVersion = selected == current ? nil : selected
+        revision += 1
+        do { try await store.save(deck, revision: revision) }
+        catch { deck.profiles[index].pendingClientVersion = old; throw error }
+    }
+
+    func applyPendingVersion(_ profile: Profile) async throws -> Profile {
+        guard let selection = profile.pendingClientVersion else { return profile }
+        guard (await native.inspect(profile: profile)).state == .closed else { return profile }
+        let path: String, pinnedID: String?
+        if selection == "latest" { path = "/Applications/ChatGPT.app"; pinnedID = nil }
+        else {
+            let library = clientVersionLibrary
+            let retained = try await Task.detached { try library.verify(id: selection) }.value
+            path = retained.bundlePath; pinnedID = retained.id
+        }
+        // Snapshot an already-authenticated profile without transferring its credentials
+        // or history to another profile. Never switch while a provider process is active.
+        let recovery = try await ProfileVersionBackup.create(for: profile, selectedVersion: selection, managerDirectory: storageDirectory)
+        guard let index = deck.profiles.firstIndex(where: { $0.id == profile.id }),
+              deck.profiles[index].pendingClientVersion == selection, deck.profiles[index].appPath == profile.appPath else { throw DeckError.message("The profile selection changed while making its recovery copy.") }
+        var updated = deck.profiles[index]
+        updated.appPath = path; updated.clientVersionID = pinnedID; updated.pendingClientVersion = nil
+        updated.identityCheckedAt = nil
+        deck.profiles[index] = updated
+        revision += 1
+        do { try await store.save(deck, revision: revision) }
+        catch { deck.profiles[index] = profile; throw error }
+        record("Profiles", "Client version changed after verified recovery copy at \(recovery.lastPathComponent).")
+        return updated
+    }
+
     func refreshClientBuilds() async {
         guard !isDemo else { return }
         let library = clientVersionLibrary
@@ -694,11 +796,11 @@ import OSLog
         await refreshClientBuilds()
     }
 
-    func qualifyClientBuild(id: String, status: ClientQualification, note: String) async throws {
+    func qualifyClientBuild(id: String, status: ClientQualification, note: String, name: String? = nil) async throws {
         try requireLiveOperation()
         beginUpdateWork(); defer { endUpdateWork() }
         let library = clientVersionLibrary
-        _ = try await Task.detached { try library.qualify(id: id, status: status, note: note) }.value
+        _ = try await Task.detached { try library.qualify(id: id, status: status, note: note, name: name) }.value
         await refreshClientBuilds()
     }
 
@@ -706,8 +808,9 @@ import OSLog
         if runtime[profile.id]?.clientVersionMatches == false {
             return "Running version differs from pin: \(runtime[profile.id]?.appVersion ?? "Unknown")"
         }
-        return clientBuilds.first(where: { $0.bundlePath == profile.appPath })?.label
-            ?? runtime[profile.id]?.appVersion.map { "ChatGPT \($0)" }
+        if profile.pendingClientVersion != nil { return "\(selectedVersionText(for: profile)) · on next open" }
+        if let build = clientBuilds.first(where: { $0.bundlePath == profile.appPath }) { return build.customName.map { "\($0) · \(build.version)" } ?? build.version }
+        return runtime[profile.id]?.appVersion.map { "Latest · \($0)" } ?? "Latest"
     }
 
     @discardableResult func addProfile(name: String, authMode: AuthMode, homePath: String, dataPath: String, adoptExisting: Bool, color: String = "blue", startAtLogin: Bool = false, automaticSharing: Bool = true, clientVersionID: String? = nil) async throws -> Profile {

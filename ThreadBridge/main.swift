@@ -425,11 +425,13 @@ private func structuredResult(_ content: [String: Any]) throws -> [String: Any] 
 
 private enum VersionTool: String, CaseIterable {
     case list = "list_profile_deck_versions"
+    case recent = "list_profile_deck_recent_versions"
     case retain = "import_profile_deck_version"
     case download = "download_profile_deck_version"
     case verify = "verify_profile_deck_version"
     case qualify = "qualify_profile_deck_version"
     case create = "create_profile_deck_versioned_instance"
+    case select = "select_profile_deck_version"
     case open = "open_profile_deck_instance"
     case quit = "quit_profile_deck_instance"
     case probe = "test_profile_deck_version_execution"
@@ -446,6 +448,9 @@ private enum VersionTool: String, CaseIterable {
         case .list:
             description = "List retained signed ChatGPT builds, bundled Codex versions and dated qualification observations."
             properties = [:]; readOnly = true
+        case .recent:
+            description = "Read the most recent desktop versions from the official OpenAI release feed."
+            properties = [:]; readOnly = true
         case .retain:
             description = "Import a local official signed ChatGPT app into the retained version library."
             properties = ["app_path": string]; readOnly = false
@@ -457,10 +462,13 @@ private enum VersionTool: String, CaseIterable {
             properties = ["version_id": versionID]; readOnly = false
         case .qualify:
             description = "Record a user-authorized qualification observation for the specified retained build."
-            properties = ["version_id": versionID, "status": ["type": "string", "enum": ClientQualification.allCases.map(\.rawValue)], "note": string]; readOnly = false
+            properties = ["version_id": versionID, "status": ["type": "string", "enum": ClientQualification.allCases.map(\.rawValue)], "note": string, "display_name": string]; readOnly = false
         case .create:
             description = "Ask the running manager to create a new separate profile with a retained version. Poll the request receipt before claiming completion."
             properties = ["request_id": uuid, "version_id": versionID, "name": string]; readOnly = false
+        case .select:
+            description = "Automatically obtain a requested desktop version and save it for an existing profile. The running client is preserved until a normal close and next open. Use Latest for the system installation."
+            properties = ["request_id": uuid, "profile_id": uuid, "version": string]; readOnly = false
         case .open, .quit, .probe:
             description = self == .open ? "Ask the manager to open a registered instance with its saved client version." : self == .quit ? "Ask the manager to quit a registered instance normally. Never force quit." : "Ask the manager to run a bounded read-only Codex CLI probe on a closed isolated retained-version profile. Poll for actual command-event evidence."
             properties = ["request_id": uuid, "profile_id": uuid]; readOnly = false
@@ -468,7 +476,7 @@ private enum VersionTool: String, CaseIterable {
             description = "Read the observed state and result of a version lifecycle request from this profile."
             properties = ["request_id": uuid]; readOnly = true
         }
-        return ["name": rawValue, "description": description, "annotations": ["readOnlyHint": readOnly, "destructiveHint": self == .quit, "idempotentHint": self != .qualify && self != .download, "openWorldHint": self == .download], "inputSchema": ["type": "object", "properties": properties, "required": properties.keys.sorted(), "additionalProperties": false]]
+        return ["name": rawValue, "description": description, "annotations": ["readOnlyHint": readOnly, "destructiveHint": self == .quit, "idempotentHint": self != .qualify && self != .download, "openWorldHint": self == .download], "inputSchema": ["type": "object", "properties": properties, "required": properties.keys.filter { $0 != "display_name" }.sorted(), "additionalProperties": false]]
     }
 
     private func text(_ name: String, _ arguments: [String: Any]) throws -> String {
@@ -491,6 +499,7 @@ private enum VersionTool: String, CaseIterable {
         let library = ClientVersionLibrary(managerDirectory: directory)
         switch self {
         case .list: return ["versions": try library.list().map { try object($0) }]
+        case .recent: return ["versions": try await ClientVersionLibrary.recentVersions()]
         case .retain:
             let path = try text("app_path", arguments)
             guard path.hasPrefix("/") else { throw ClientLibraryError(message: "Use an absolute local app path.") }
@@ -502,8 +511,8 @@ private enum VersionTool: String, CaseIterable {
             return ["version": try object(build), "signatureVerified": true, "behaviorVerified": false]
         case .qualify:
             guard let status = ClientQualification(rawValue: try text("status", arguments)) else { throw ClientLibraryError(message: "Unknown qualification status.") }
-            return try object(library.qualify(id: text("version_id", arguments), status: status, note: text("note", arguments)))
-        case .create, .open, .quit, .probe, .status:
+            return try object(library.qualify(id: text("version_id", arguments), status: status, note: text("note", arguments), name: arguments["display_name"] as? String))
+        case .create, .select, .open, .quit, .probe, .status:
             guard let id = UUID(uuidString: try text("request_id", arguments)) else { throw ClientLibraryError(message: "Use a unique request ID.") }
             let queue = ClientVersionRequests(managerDirectory: directory)
             if self == .status { return try object(queue.status(id: id, callerID: callerID)) }
@@ -512,6 +521,11 @@ private enum VersionTool: String, CaseIterable {
             if self == .create {
                 action = .create; buildID = try text("version_id", arguments); name = try text("name", arguments)
                 _ = try library.build(id: buildID!)
+            } else if self == .select {
+                action = .select; profileID = try targetProfile(arguments["profile_id"], in: candidates).id
+                let version = try text("version", arguments)
+                if version.caseInsensitiveCompare("Latest") == .orderedSame { buildID = "latest" }
+                else { buildID = try await library.download(version: version).id }
             } else {
                 action = self == .open ? .open : self == .quit ? .quit : .probe
                 profileID = try targetProfile(arguments["profile_id"], in: candidates).id

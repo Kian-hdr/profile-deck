@@ -151,7 +151,8 @@ struct RootView: View {
         let state = model.processState(for: profile.id)
         let running = state == .open
         let transitioning = state?.isTransitioning == true
-        let actionTitle = running ? "Switch To" : "Open"
+        let pendingRestart = running && profile.pendingClientVersion != nil
+        let actionTitle = pendingRestart ? "Restart" : running ? "Switch To" : "Open"
         let secondaryWidth: CGFloat = 62
         let launchWidth: CGFloat = 104
         let actionSpacing: CGFloat = 6
@@ -196,7 +197,9 @@ struct RootView: View {
                     .disabled(state == .closing)
                 rowAction("Quit", profile: profile, symbol: "power", width: secondaryWidth) { quittingProfile = profile }
                     .disabled(!running)
-                rowAction(actionTitle, profile: profile, symbol: "arrow.up.right", width: launchWidth) { activate(profile) }
+                rowAction(actionTitle, profile: profile, symbol: pendingRestart ? "arrow.clockwise" : "arrow.up.right", width: launchWidth) {
+                    if pendingRestart { model.restartWithSelectedVersion(profile) } else { activate(profile) }
+                }
                     .disabled(transitioning)
             }
             .padding(.top, 9)

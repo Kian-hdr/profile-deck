@@ -24,6 +24,8 @@ struct Profile: Identifiable, Codable, Hashable, Sendable {
     var dataPath: String
     var appPath = "/Applications/ChatGPT.app"
     var clientVersionID: String?
+    // A deferred version selection does not change the executable of a running profile.
+    var pendingClientVersion: String?
     var favorite = false
     var hidden = false
     var tabVisible = true
