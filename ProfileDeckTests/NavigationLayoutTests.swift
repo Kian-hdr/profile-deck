@@ -27,6 +27,12 @@ final class NavigationLayoutTests: XCTestCase {
                 XCTAssertEqual(host.bounds.width, size.width, accuracy: 1)
                 XCTAssertEqual(host.bounds.height, size.height, accuracy: 1)
             }
+            model.clientBuilds = [ClientBuild(id: "fixture", version: "26.1212.42035", build: "42895", codexVersion: "codex-cli 0.178.0-alpha.5", architecture: "arm64", bundlePath: "/fixture/ChatGPT.app", source: "Fixture", verifiedAt: Date())]
+            model.section = .versions
+            try await Task.sleep(for: .milliseconds(60))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.bounds.width, size.width, accuracy: 1)
+            XCTAssertEqual(host.bounds.height, size.height, accuracy: 1)
             model.section = .settings
             try await Task.sleep(for: .milliseconds(60))
             host.layoutSubtreeIfNeeded()

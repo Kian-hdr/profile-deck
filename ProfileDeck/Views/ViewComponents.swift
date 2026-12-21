@@ -124,6 +124,20 @@ struct ProfileGlyph: View {
             .accessibilityHidden(true)
     }
 }
+/// The manager uses a system account avatar; the compact menu and floating
+/// tabs keep their existing smaller profile glyph.
+struct ManagerProfileAvatar: View {
+    let profile: Profile
+    var size: CGFloat = 32
+    var body: some View {
+        Image(systemName: "person.crop.circle.fill")
+            .font(.system(size: size, weight: .regular))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle((ProfileAccent(rawValue: profile.color) ?? .blue).color)
+            .frame(width: size + 4, height: size + 4)
+            .accessibilityHidden(true)
+    }
+}
 struct PathPicker: View {
     var title: String
     @Binding var path: String

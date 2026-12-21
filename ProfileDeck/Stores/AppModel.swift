@@ -695,10 +695,20 @@ import OSLog
         Array(Set(recentClientVersions + clientBuilds.map(\.version))).sorted { $0.compare($1, options: .numeric) == .orderedDescending }
     }
 
+    var versionOptionLabels: [String] {
+        availableClientVersions.map { version in
+            if let name = clientBuilds.first(where: { $0.version == version })?.customName { return "\(name) · \(version)" }
+            return version
+        }
+    }
+
     func resolveVersionChoice(_ input: String) -> String? {
         let query = input.trimmingCharacters(in: .whitespacesAndNewlines)
         if query.isEmpty || query.caseInsensitiveCompare("Latest") == .orderedSame { return "Latest" }
-        if let alias = clientBuilds.first(where: { $0.customName?.caseInsensitiveCompare(query) == .orderedSame }) { return alias.version }
+        if let alias = clientBuilds.first(where: { build in
+            guard let name = build.customName else { return false }
+            return name.caseInsensitiveCompare(query) == .orderedSame || "\(name) · \(build.version)".caseInsensitiveCompare(query) == .orderedSame
+        }) { return alias.version }
         if (try? ClientVersionLibrary.downloadURL(version: query)) != nil { return query }
         guard query.range(of: #"^[0-9.]+$"#, options: .regularExpression) != nil else { return nil }
         return ClientVersionLibrary.suggestions(availableClientVersions, query: query).first

@@ -55,29 +55,10 @@ struct ProfileEditor: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
                     Text("Version").frame(width: 88, alignment: .leading)
-                    HStack(spacing: 4) {
-                        TextField("Latest", text: $versionText)
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel("Version")
-                        Menu {
-                            Button("Latest") { versionText = "Latest" }
-                            Divider()
-                            ForEach(ClientVersionLibrary.suggestions(model.availableClientVersions, query: versionText).prefix(10), id: \.self) { value in
-                                Button {
-                                    versionText = value
-                                } label: {
-                                    if let build = model.clientBuilds.first(where: { $0.version == value }) {
-                                        Label(build.customName.map { "\($0) · \(value)" } ?? value, systemImage: build.qualification.symbol)
-                                    } else { Text(value) }
-                                }
-                            }
-                        } label: { Image(systemName: "chevron.down").frame(width: 20) }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                        .accessibilityLabel("Recent versions")
-                    }
+                    VersionComboBox(text: $versionText, versions: model.versionOptionLabels)
+                        .frame(height: 26)
                 }
-                if !versionText.isEmpty, versionText != "Latest", !model.availableClientVersions.contains(versionText),
+                if versionText.range(of: #"^[0-9.]+$"#, options: .regularExpression) != nil, !model.availableClientVersions.contains(versionText),
                    let offered = ClientVersionLibrary.suggestions(model.availableClientVersions, query: versionText).first,
                    offered != versionText {
                     Button("Suggested: \(offered)") { versionText = offered }

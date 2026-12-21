@@ -143,6 +143,9 @@ struct RootView: View {
                 .modifier(ProfileRowHighlight(
                     keyboardFocused: listFocused && navigatingWithKeyboard && selectedProfileID == profile.id
                 ))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
         }
     }
 
@@ -153,30 +156,54 @@ struct RootView: View {
         let transitioning = state?.isTransitioning == true
         let pendingRestart = running && profile.pendingClientVersion != nil
         let actionTitle = pendingRestart ? "Restart" : running ? "Switch To" : "Open"
-        let secondaryWidth: CGFloat = 62
-        let launchWidth: CGFloat = 104
-        let actionSpacing: CGFloat = 6
-        let actionsWidth = 2 * secondaryWidth + launchWidth + 2 * actionSpacing
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Image(systemName: "line.3.horizontal")
-                    .foregroundStyle(.tertiary)
-                    .help("Drag to reorder")
-                    .accessibilityHidden(true)
-                ProfileGlyph(profile: profile)
-                    .font(.title2)
-                VStack(alignment: .leading) {
-                    Text(profile.name).font(.headline).lineLimit(1)
-                    processStatus(state)
-                    if let version = model.versionLabel(for: profile) { Text(version).font(.caption2).foregroundStyle(.secondary) }
+        return GroupBox {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                        .help("Drag to reorder")
+                        .accessibilityHidden(true)
+                    ManagerProfileAvatar(profile: profile)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(profile.name).font(.headline).lineLimit(1)
+                        HStack(spacing: 7) {
+                            processStatus(state)
+                            if let version = model.versionLabel(for: profile) {
+                                Text("·").foregroundStyle(.tertiary)
+                                Text(version).lineLimit(1).truncationMode(.tail).foregroundStyle(.secondary)
+                            }
+                        }.font(.caption)
+                    }
+                    Spacer(minLength: 12)
+                    HStack(spacing: 8) {
+                        Button("Edit") { editingProfile = profile }
+                            .buttonStyle(.bordered).controlSize(.small)
+                            .disabled(state == .closing)
+                            .accessibilityLabel("Edit \(profile.name)")
+                        if running || state == .closing {
+                            Button("Quit") { quittingProfile = profile }
+                                .buttonStyle(.bordered).controlSize(.small).disabled(!running)
+                                .accessibilityLabel("Quit \(profile.name)")
+                        }
+                        let primary = Button(actionTitle) {
+                            if pendingRestart { model.restartWithSelectedVersion(profile) } else { activate(profile) }
+                        }
+                        .controlSize(.regular)
+                        .disabled(transitioning)
+                        .accessibilityLabel("\(actionTitle) \(profile.name)")
+                        if running { primary.buttonStyle(.borderedProminent) }
+                        else { primary.buttonStyle(.bordered) }
+                    }.fixedSize(horizontal: true, vertical: false)
                 }
-                Spacer(minLength: actionsWidth + 8)
+                if snapshot != nil || profile.authMode == .apiKey {
+                    Divider()
+                    ManagerUsageView(profile: profile, snapshot: snapshot)
+                        .padding(.leading, 56)
+                }
             }
-            .frame(minHeight: 30)
-            ManagerUsageView(profile: profile, snapshot: snapshot)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(5)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 6)
         .contentShape(Rectangle())
         .gesture(TapGesture(count: 2).onEnded {
             if !transitioning { activate(profile) }
@@ -186,25 +213,11 @@ struct RootView: View {
             selectedProfileID = profile.id
             listFocused = true
         })
-        .help(transitioning ? state?.rawValue ?? "" : "Double-click to \(running ? "switch to" : "open") \(profile.name)")
         .accessibilityHint(transitioning ? "" : "Double-click to open this profile")
         .accessibilityAction(named: Text(actionTitle)) {
-            if !transitioning { activate(profile) }
-        }
-        .overlay(alignment: .topTrailing) {
-            HStack(spacing: actionSpacing) {
-                rowAction("Edit", profile: profile, symbol: "pencil", width: secondaryWidth) { editingProfile = profile }
-                    .disabled(state == .closing)
-                rowAction("Quit", profile: profile, symbol: "power", width: secondaryWidth) { quittingProfile = profile }
-                    .disabled(!running)
-                rowAction(actionTitle, profile: profile, symbol: pendingRestart ? "arrow.clockwise" : "arrow.up.right", width: launchWidth) {
-                    if pendingRestart { model.restartWithSelectedVersion(profile) } else { activate(profile) }
-                }
-                    .disabled(transitioning)
+            if !transitioning {
+                if pendingRestart { model.restartWithSelectedVersion(profile) } else { activate(profile) }
             }
-            .padding(.top, 9)
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
         }
         .accessibilityAddTraits(selectedProfileID == profile.id ? .isSelected : [])
         .contextMenu {
@@ -231,18 +244,6 @@ struct RootView: View {
             selectedProfileID = ids.first
         }
         return .handled
-    }
-
-    private func rowAction(_ title: String, profile: Profile, symbol: String, width: CGFloat,
-                           action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .labelStyle(.titleAndIcon)
-                .frame(minWidth: 0, maxWidth: .infinity)
-        }
-        .frame(width: width)
-        .help("\(title) \(profile.name)")
-        .accessibilityLabel("\(title) \(profile.name)")
     }
 
     private func activate(_ profile: Profile) {
