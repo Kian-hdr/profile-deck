@@ -4,7 +4,13 @@ import Darwin
 /// The bridge queues lifecycle requests for the running manager, which remains
 /// the sole writer of the profile registry. A receipt describes actual progress.
 struct ClientVersionRequest: Codable, Identifiable, Sendable, Equatable {
-    enum Action: String, Codable, Sendable { case create, select, open, quit, probe }
+    enum Action: String, Codable, Sendable {
+        case create, select, open, quit, probe
+        case editProfile, reorderProfile, reorderVersion, activate, removeProfile
+        case refresh, updateSettings, refreshBilling, disconnectBilling
+        case restart, resetFloatingTabs, setLaunchAtLogin, setAllNativeMenuBarIcons
+        case billingStatus, editInUI, showManager, showSwitcher
+    }
     var id: UUID
     var callerID: UUID
     var action: Action
@@ -12,6 +18,57 @@ struct ClientVersionRequest: Codable, Identifiable, Sendable, Equatable {
     var versionID: String?
     var name: String?
     var createdAt: Date
+    // Non-secret settings only. Optional for decoding prior request receipts.
+    var parameters: [String: String]? = nil
+
+    var fields: [String: String] { parameters ?? [:] }
+
+    func validateFields() throws {
+        let allowed: Set<String>
+        switch action {
+        case .create: allowed = ["color", "automaticSharing", "startAtLogin", "authMode", "adoptExisting", "homePath", "dataPath"]
+        case .editProfile: allowed = ["name", "color", "automaticSharing", "startAtLogin", "favorite", "hidden", "tabVisible", "muted", "showMenuUsage", "nativeMenuBarIconVisible"]
+        case .reorderProfile: allowed = ["beforeProfileID"]
+        case .reorderVersion: allowed = ["beforeVersionID"]
+        case .removeProfile: allowed = ["confirmed"]
+        case .setLaunchAtLogin, .setAllNativeMenuBarIcons: allowed = ["enabled"]
+        case .updateSettings:
+            allowed = ["appearance", "namedDockCopies", "highContrastDark", "showFloatingTabs", "completionAlerts", "inputAlerts", "failureAlerts", "usageAlerts", "sound", "warningThreshold", "criticalThreshold", "refreshSeconds", "shortcutKeyCode", "shortcutModifiers"]
+        default: allowed = []
+        }
+        guard Set(fields.keys).isSubset(of: allowed), fields.allSatisfy({ $0.value.utf8.count <= (["homePath", "dataPath"].contains($0.key) ? 4096 : 256) }),
+              name.map({ $0.utf8.count <= 400 }) ?? true,
+              versionID.map({ $0.utf8.count <= 256 }) ?? true else {
+            throw ClientLibraryError(message: "Unsupported manager request parameter.")
+        }
+        // Only allow bounded values and exact supported tokens for fields that
+        // could otherwise be misused to transport a secret into a receipt.
+        let booleanKeys: Set<String> = ["automaticSharing", "startAtLogin", "favorite", "hidden", "tabVisible", "muted", "showMenuUsage", "nativeMenuBarIconVisible", "confirmed", "namedDockCopies", "highContrastDark", "showFloatingTabs", "completionAlerts", "inputAlerts", "failureAlerts", "usageAlerts", "sound", "adoptExisting", "enabled"]
+        for (key, value) in fields where booleanKeys.contains(key) {
+            guard ["true", "false"].contains(value) else { throw ClientLibraryError(message: "Use true or false for boolean manager parameters.") }
+        }
+        if let auth = fields["authMode"], !["subscription", "apiKey"].contains(auth) {
+            throw ClientLibraryError(message: "Unsupported authentication mode.")
+        }
+        if let color = fields["color"], !["blue", "green", "orange", "purple", "pink", "gray"].contains(color) {
+            throw ClientLibraryError(message: "Unsupported profile color.")
+        }
+        if let appearance = fields["appearance"], !["System", "Light", "Dark"].contains(appearance) {
+            throw ClientLibraryError(message: "Unsupported appearance.")
+        }
+        for key in ["warningThreshold", "criticalThreshold", "refreshSeconds", "shortcutKeyCode", "shortcutModifiers"] {
+            if let value = fields[key], Int(value) == nil { throw ClientLibraryError(message: "A numeric manager parameter is invalid.") }
+        }
+        if let value = fields["beforeProfileID"], UUID(uuidString: value) == nil {
+            throw ClientLibraryError(message: "The destination profile ID is invalid.")
+        }
+        // Free-text naming is supported only for creation or editing. Do not
+        // permit unrelated requests to carry arbitrary text.
+        if action != .create, name != nil { throw ClientLibraryError(message: "Unexpected request name.") }
+        if ![.create, .select, .reorderVersion].contains(action), versionID != nil {
+            throw ClientLibraryError(message: "Unexpected version selection.")
+        }
+    }
 }
 
 struct ClientVersionReceipt: Codable, Sendable {
@@ -32,11 +89,13 @@ struct ClientVersionRequests: Sendable {
     }
 
     func enqueue(_ request: ClientVersionRequest) throws -> ClientVersionReceipt {
-        try locked {
+        try request.validateFields()
+        return try locked {
             if let existing = try loadIfPresent(request.id) {
                 guard existing.request.callerID == request.callerID,
                       existing.request.action == request.action, existing.request.profileID == request.profileID,
-                      existing.request.versionID == request.versionID, existing.request.name == request.name else {
+                      existing.request.versionID == request.versionID, existing.request.name == request.name,
+                      existing.request.fields == request.fields else {
                     throw ClientLibraryError(message: "This request ID already belongs to another operation.")
                 }
                 return existing
@@ -92,7 +151,9 @@ struct ClientVersionRequests: Sendable {
         return try JSONDecoder().decode(ClientVersionReceipt.self, from: Data(contentsOf: source))
     }
     private func write(_ receipt: ClientVersionReceipt) throws {
-        try JSONEncoder().encode(receipt).write(to: url(receipt.request.id), options: .atomic)
+        let destination = url(receipt.request.id)
+        try JSONEncoder().encode(receipt).write(to: destination, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
     }
     private func locked<T>(_ action: () throws -> T) throws -> T {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

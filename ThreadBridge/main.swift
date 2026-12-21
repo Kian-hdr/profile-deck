@@ -1,10 +1,12 @@
 import Foundation
+import CoreFoundation
 import SQLite3
 import Darwin
 import AppKit
 
-// The local MCP server reads provider threads and writes only its own mailbox.
-private struct ProfileRecord {
+// The local MCP server reads scoped provider threads and nonsecret saved state,
+// and queues authorized management actions for the sole registry owner.
+private struct ProfileRecord: Sendable {
     let id: UUID?
     let name: String
     let home: String
@@ -54,7 +56,7 @@ private func threadID(_ link: String) throws -> String {
 private let registryPath = ProcessInfo.processInfo.environment["PROFILE_DECK_DATABASE"] ??
         (NSHomeDirectory() + "/Library/Application Support/Profile Deck/deck.sqlite")
 
-private func profiles() throws -> [ProfileRecord] {
+private func registryDocument() throws -> [String: Any] {
     var db: OpaquePointer?
     guard sqlite3_open_v2(registryPath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
           let db else { if let db { sqlite3_close(db) }; throw BridgeError.unavailable }
@@ -66,8 +68,14 @@ private func profiles() throws -> [ProfileRecord] {
     defer { sqlite3_finalize(statement) }
     guard sqlite3_step(statement) == SQLITE_ROW,
           let bytes = sqlite3_column_blob(statement, 0),
-          let document = try JSONSerialization.jsonObject(with: Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))) as? [String: Any],
-          let rows = document["profiles"] as? [[String: Any]] else { throw BridgeError.unavailable }
+          let document = try JSONSerialization.jsonObject(with: Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))) as? [String: Any] else { throw BridgeError.unavailable }
+    return document
+}
+
+private func profiles() throws -> [ProfileRecord] { try profileRecords(in: registryDocument()) }
+
+private func profileRecords(in document: [String: Any]) throws -> [ProfileRecord] {
+    guard let rows = document["profiles"] as? [[String: Any]] else { throw BridgeError.unavailable }
     return rows.compactMap { row in
         guard row["localThreadLinksEnabled"] as? Bool != false,
               let name = row["name"] as? String, let home = row["homePath"] as? String,
@@ -423,6 +431,151 @@ private func structuredResult(_ content: [String: Any]) throws -> [String: Any] 
     return ["structuredContent": content, "content": [["type": "text", "text": String(decoding: data, as: UTF8.self)]]]
 }
 
+// Registry values are persisted private data. Expose only fields needed to
+// operate the app. In particular, never return profile folders, account IDs,
+// credential identifiers, provider error text, or arbitrary registry JSON.
+private func safeBool(_ value: Any?) -> Bool? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+    return number.boolValue
+}
+
+private func safeNumber(_ value: Any?) -> Double? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else { return nil }
+    return number.doubleValue
+}
+
+private let profileEditBooleanFields: [(input: String, parameter: String)] = [
+    ("automatic_sharing", "automaticSharing"), ("start_at_login", "startAtLogin"),
+    ("favorite", "favorite"), ("hidden", "hidden"), ("tab_visible", "tabVisible"),
+    ("muted", "muted"), ("show_menu_usage", "showMenuUsage"), ("native_menu_bar_icon_visible", "nativeMenuBarIconVisible")
+]
+private let settingsBooleanFields: [(input: String, parameter: String)] = [
+    ("named_dock_copies", "namedDockCopies"), ("high_contrast_dark", "highContrastDark"),
+    ("show_floating_tabs", "showFloatingTabs"), ("completion_alerts", "completionAlerts"),
+    ("input_alerts", "inputAlerts"), ("failure_alerts", "failureAlerts"),
+    ("usage_alerts", "usageAlerts"), ("sound", "sound")
+]
+private let settingsNumberFields: [(input: String, parameter: String)] = [
+    ("warning_threshold", "warningThreshold"), ("critical_threshold", "criticalThreshold"), ("refresh_seconds", "refreshSeconds"),
+    ("shortcut_key_code", "shortcutKeyCode"), ("shortcut_modifiers", "shortcutModifiers")
+]
+
+private func profileRow(_ id: UUID, in document: [String: Any]) throws -> [String: Any] {
+    guard let rows = document["profiles"] as? [[String: Any]], let row = rows.first(where: {
+        ($0["id"] as? String).flatMap(UUID.init(uuidString:)) == id
+    }) else { throw BridgeError.unknownProfile }
+    return row
+}
+
+private func savedDate(_ raw: Any?) -> Date? {
+    guard let seconds = safeNumber(raw), abs(seconds) < 1e11 else { return nil }
+    return Date(timeIntervalSinceReferenceDate: seconds)
+}
+
+private func safeUsage(profile: ProfileRecord, document: [String: Any], now: Date = Date()) -> [String: Any] {
+    guard let id = profile.id,
+          let snapshots = document["usage"] as? [[String: Any]],
+          let snapshot = snapshots.filter({ ($0["profileID"] as? String).flatMap(UUID.init(uuidString:)) == id })
+            .max(by: { (savedDate($0["observedAt"]) ?? .distantPast) < (savedDate($1["observedAt"]) ?? .distantPast) }),
+          let observedAt = savedDate(snapshot["observedAt"]), observedAt <= now else { return ["availability": "not_observed"] }
+    let formatter = ISO8601DateFormatter()
+    let observedAge = now.timeIntervalSince(observedAt)
+    var result: [String: Any] = ["observedAt": formatter.string(from: observedAt), "observationAgeSeconds": Int(observedAge)]
+    if let spend = snapshot["apiSpend"] as? [String: Any] {
+        let sourceID = "openai-costs:\(id.uuidString.lowercased())"
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let independent = spend["sourceID"] as? String == sourceID && safeBool(spend["independentCostsSource"]) == true
+        let connected = independent && safeBool(spend["providerConnectionConfirmed"]) == true
+        let fetchedAt = savedDate(spend["fetchedAt"])
+        let through = savedDate(spend["costsThrough"])
+        let providerFresh = connected && fetchedAt.map { $0 <= now && now.timeIntervalSince($0) <= 900 } == true
+        let sameDay = fetchedAt.map { utc.isDate($0, inSameDayAs: now) } == true && through.map { $0 <= now && utc.isDate($0, inSameDayAs: now) } == true
+        let sameMonth = fetchedAt.map { utc.isDate($0, equalTo: now, toGranularity: .month) } == true && through.map { $0 <= now && utc.isDate($0, equalTo: now, toGranularity: .month) } == true
+        var month: Double? = providerFresh && sameMonth ? safeNumber(spend["monthUSD"]) : nil
+        var credit: Double?
+        var monthObservation = month == nil ? nil : fetchedAt
+        var creditObservation: Date?
+        if independent, let reading = spend["dashboardBilling"] as? [String: Any], reading["sourceID"] as? String == sourceID,
+           let sourceName = spend["sourceName"] as? String, reading["sourceName"] as? String == sourceName,
+           let seconds = safeNumber(reading["observedUnixSeconds"]), seconds >= 0 {
+            let date = Date(timeIntervalSince1970: seconds)
+            if date <= now && now.timeIntervalSince(date) <= 900 {
+                credit = safeNumber(reading["creditUSD"])
+                if credit != nil { creditObservation = date }
+                if utc.isDate(date, equalTo: now, toGranularity: .month), month == nil || date > (fetchedAt ?? .distantPast),
+                   let dashboardMonth = safeNumber(reading["monthSpendUSD"]) { month = dashboardMonth; monthObservation = date }
+            }
+        }
+        var metrics: [String: Any] = ["providerConnectionConfirmed": connected, "todayUSD": NSNull(), "monthUSD": NSNull(), "creditUSD": NSNull(), "currency": "USD"]
+        if providerFresh && sameDay && safeBool(spend["currentDayAvailable"]) == true, let today = safeNumber(spend["todayUSD"]) { metrics["todayUSD"] = today }
+        if let month { metrics["monthUSD"] = month }
+        if let credit { metrics["creditUSD"] = credit }
+        if let monthObservation { metrics["monthObservedAt"] = formatter.string(from: monthObservation) }
+        if let creditObservation { metrics["creditObservedAt"] = formatter.string(from: creditObservation) }
+        result["apiBilling"] = metrics
+        result["source"] = independent ? "Independent OpenAI billing observation" : "Unverified historical API observation"
+        result["availability"] = metrics["todayUSD"] is Double || month != nil || credit != nil ? "observed" : "unavailable_or_stale"
+    } else if snapshot["observedAuthMode"] as? String == "API key" || (try? profileRow(id, in: document)["authMode"] as? String) == "API key" {
+        result["source"] = "No saved independent API billing observation"
+        result["availability"] = "not_observed"
+    } else if let windows = snapshot["windows"] as? [[String: Any]] {
+        let validWindows: [[String: Any]] = windows.compactMap { window in
+            guard let used = safeNumber(window["usedPercent"]), (0...100).contains(used) else { return nil }
+            var item: [String: Any] = ["usedPercent": used]
+            if let duration = safeNumber(window["durationMinutes"]), duration > 0 { item["durationMinutes"] = duration }
+            if let resets = savedDate(window["resetsAt"]) { item["resetsAt"] = formatter.string(from: resets) }
+            return item
+        }
+        let fresh = observedAge < 180 && (snapshot["error"] == nil || snapshot["error"] is NSNull) && !validWindows.isEmpty
+        result["source"] = "Saved native subscription observation"
+        result["availability"] = fresh ? "observed" : "unavailable_or_stale"
+        result["usageWindows"] = fresh ? validWindows : []
+        if fresh, let credits = safeNumber(snapshot["resetCreditsAvailable"]), credits >= 0 { result["resetCreditsAvailable"] = credits }
+    } else {
+        result["availability"] = "not_observed"
+    }
+    return result
+}
+
+private func safeProfile(_ profile: ProfileRecord, document: [String: Any]) throws -> [String: Any] {
+    guard let id = profile.id else { throw BridgeError.unknownProfile }
+    let row = try profileRow(id, in: document)
+    var result: [String: Any] = ["profileId": id.uuidString.lowercased(), "name": profile.name]
+    if let color = row["color"] as? String, ["blue", "green", "orange", "purple", "pink", "gray"].contains(color) { result["color"] = color }
+    if let mode = row["authMode"] as? String, ["ChatGPT", "API key"].contains(mode) { result["authMode"] = mode }
+    if let order = safeNumber(row["manualOrder"]), order.rounded() == order { result["manualOrder"] = order }
+    let assignedID = row["clientVersionID"] as? String
+    result["clientVersionID"] = assignedID ?? NSNull() as Any
+    result["versionSelection"] = assignedID == nil ? "Latest" : "Retained version"
+    result["pendingClientVersion"] = row["pendingClientVersion"] as? String ?? NSNull() as Any
+    for field in profileEditBooleanFields {
+        if let value = safeBool(row[field.parameter]) { result[field.parameter] = value }
+        else if ["automaticSharing", "showMenuUsage"].contains(field.parameter) { result[field.parameter] = true }
+    }
+    if let billing = safeUsage(profile: profile, document: document)["apiBilling"] as? [String: Any],
+       let connected = billing["providerConnectionConfirmed"] as? Bool {
+        result["billingConnectionPreviouslyConfirmed"] = connected
+    }
+    return result
+}
+
+private func safeSettings(_ document: [String: Any]) -> [String: Any] {
+    let settings = document["settings"] as? [String: Any] ?? [:]
+    var result: [String: Any] = [:]
+    for field in settingsBooleanFields {
+        if let value = safeBool(settings[field.parameter]) { result[field.parameter] = value }
+    }
+    for field in settingsNumberFields {
+        if let value = safeNumber(settings[field.parameter]) { result[field.parameter] = value }
+    }
+    if let appearance = settings["appearance"] as? String, ["System", "Light", "Dark"].contains(appearance) { result["appearance"] = appearance }
+    if let enabled = safeBool(settings["launchAtLogin"]) { result["launchAtLoginPreference"] = enabled }
+    for key in ["shortcutKeyCode", "shortcutModifiers"] { if let value = safeNumber(settings[key]) { result[key] = value } }
+    if let enabled = safeBool(settings["notificationsEnabled"]) { result["notificationsEnabledPreference"] = enabled }
+    return result
+}
+
 private enum VersionTool: String, CaseIterable {
     case list = "list_profile_deck_versions"
     case recent = "list_profile_deck_recent_versions"
@@ -436,47 +589,110 @@ private enum VersionTool: String, CaseIterable {
     case quit = "quit_profile_deck_instance"
     case probe = "test_profile_deck_version_execution"
     case status = "profile_deck_version_request_status"
+    case listProfiles = "list_profile_deck_profiles"
+    case profileStatus = "get_profile_deck_profile_status"
+    case profileUsage = "get_profile_deck_profile_usage"
+    case editProfile = "edit_profile_deck_profile"
+    case reorderProfile = "reorder_profile_deck_profile"
+    case reorderVersion = "reorder_profile_deck_version"
+    case activate = "activate_profile_deck_instance"
+    case restart = "restart_profile_deck_instance"
+    case editInUI = "open_profile_deck_editor"
+    case resetFloatingTabs = "reset_profile_deck_floating_tabs"
+    case setLaunchAtLogin = "set_profile_deck_launch_at_login"
+    case setAllNativeMenuBarIcons = "set_profile_deck_native_menu_bar_icons"
+    case billingStatus = "get_profile_deck_billing_status"
+    case showManager = "show_profile_deck_manager"
+    case showSwitcher = "show_profile_deck_switcher"
+    case removeProfile = "remove_profile_deck_registration"
+    case refresh = "refresh_profile_deck"
+    case getSettings = "get_profile_deck_settings"
+    case updateSettings = "update_profile_deck_settings"
+    case refreshBilling = "refresh_profile_deck_billing"
+    case disconnectBilling = "disconnect_profile_deck_billing"
 
-    var definition: [String: Any] {
+    private var schema: (description: String, properties: [String: Any], required: [String], readOnly: Bool) {
         let string = ["type": "string", "maxLength": 4096] as [String: Any]
         let uuid = ["type": "string", "format": "uuid"]
-        let versionID = ["type": "string", "minLength": 64, "maxLength": 64] as [String: Any]
-        let description: String
-        let properties: [String: Any]
-        let readOnly: Bool
+        let versionID = ["type": "string", "pattern": "^[a-f0-9]{64}$"]
+        let latestOrID = ["type": "string", "pattern": "^(latest|Latest|[a-f0-9]{64})$"]
+        let bool = ["type": "boolean"]
+        let name = ["type": "string", "minLength": 1, "maxLength": 120] as [String: Any]
+        let color = ["type": "string", "enum": ["blue", "green", "orange", "purple", "pink", "gray"]] as [String: Any]
+        let target = ["request_id": uuid, "profile_id": uuid]
         switch self {
-        case .list:
-            description = "List retained signed ChatGPT builds, bundled Codex versions and dated qualification observations."
-            properties = [:]; readOnly = true
-        case .recent:
-            description = "Read the most recent desktop versions from the official OpenAI release feed."
-            properties = [:]; readOnly = true
-        case .retain:
-            description = "Import a local official signed ChatGPT app into the retained version library."
-            properties = ["app_path": string]; readOnly = false
-        case .download:
-            description = "Download an exact ChatGPT desktop version from OpenAI and retain it after verifying its signature."
-            properties = ["version": string]; readOnly = false
-        case .verify:
-            description = "Revalidate the signature and exact identity of a retained version. This is not a behavior probe."
-            properties = ["version_id": versionID]; readOnly = false
-        case .qualify:
-            description = "Record a user-authorized qualification observation for the specified retained build."
-            properties = ["version_id": versionID, "status": ["type": "string", "enum": ClientQualification.allCases.map(\.rawValue)], "note": string, "display_name": string]; readOnly = false
-        case .create:
-            description = "Ask the running manager to create a new separate profile with a retained version. Poll the request receipt before claiming completion."
-            properties = ["request_id": uuid, "version_id": versionID, "name": string]; readOnly = false
-        case .select:
-            description = "Automatically obtain a requested desktop version and save it for an existing profile. The running client is preserved until a normal close and next open. Use Latest for the system installation."
-            properties = ["request_id": uuid, "profile_id": uuid, "version": string]; readOnly = false
-        case .open, .quit, .probe:
-            description = self == .open ? "Ask the manager to open a registered instance with its saved client version." : self == .quit ? "Ask the manager to quit a registered instance normally. Never force quit." : "Ask the manager to run a bounded read-only Codex CLI probe on a closed isolated retained-version profile. Poll for actual command-event evidence."
-            properties = ["request_id": uuid, "profile_id": uuid]; readOnly = false
-        case .status:
-            description = "Read the observed state and result of a version lifecycle request from this profile."
-            properties = ["request_id": uuid]; readOnly = true
+        case .list: return ("List retained signed ChatGPT builds, bundled Codex versions and dated qualification observations.", [:], [], true)
+        case .recent: return ("Read the most recent desktop versions from the official OpenAI release feed.", [:], [], true)
+        case .retain: return ("Import a local official signed ChatGPT app into the retained version library.", ["app_path": string], ["app_path"], false)
+        case .download: return ("Download an exact ChatGPT desktop version from OpenAI and retain it after verifying its signature.", ["version": string], ["version"], false)
+        case .verify: return ("Revalidate the signature and exact identity of a retained version. This is not a behavior probe.", ["version_id": versionID], ["version_id"], false)
+        case .qualify: return ("Record a user-authorized qualification observation for the specified retained build.", ["version_id": versionID, "status": ["type": "string", "enum": ClientQualification.allCases.map(\.rawValue)], "note": string, "display_name": string], ["version_id", "status", "note"], false)
+        case .create: return ("Ask the manager to create an isolated profile, or explicitly adopt existing folders with adopt_existing=true and exact absolute home_path and data_path. Adoption supports latest only; never provide paths for isolated creation. Omit version_id for latest. Poll the receipt. Sign-in remains provider-controlled.", ["request_id": uuid, "name": name, "version_id": latestOrID, "color": color, "automatic_sharing": bool, "start_at_login": bool, "auth_mode": ["type": "string", "enum": ["subscription", "apiKey"]], "adopt_existing": bool, "home_path": string, "data_path": string], ["request_id", "name"], false)
+        case .select: return ("Automatically obtain a requested desktop version and save it for an existing profile. Use Latest for the system installation. The running client is preserved until a normal close and next open.", ["request_id": uuid, "profile_id": uuid, "version": string], ["request_id", "profile_id", "version"], false)
+        case .open: return ("Ask the manager to open a registered instance with its saved client version.", target, Array(target.keys), false)
+        case .quit: return ("Ask the manager to quit a registered instance normally. Never force quit.", target, Array(target.keys), false)
+        case .probe: return ("Ask the manager to run a bounded read-only Codex CLI probe on a closed isolated retained-version profile. Poll for actual command-event evidence.", target, Array(target.keys), false)
+        case .status: return ("Read the observed state and result of a manager request from this registered caller.", ["request_id": uuid], ["request_id"], true)
+        case .listProfiles: return ("List enabled registered profiles, their ordering and selected versions, and nonsecret settings. Paths and account identifiers are not exposed.", [:], [], true)
+        case .profileStatus: return ("Read a registered profile's saved settings and independently observed native client presence. Presence does not establish active task status.", ["profile_id": uuid], ["profile_id"], true)
+        case .profileUsage: return ("Read the latest saved nonsecret usage observation for a registered profile. Values are omitted when not current or verified; refresh to request a new observation.", ["profile_id": uuid], ["profile_id"], true)
+        case .editProfile:
+            var fields: [String: Any] = ["request_id": uuid, "profile_id": uuid, "name": name, "color": color]
+            for field in profileEditBooleanFields { fields[field.input] = bool }
+            return ("Ask the manager to edit only supplied nonsecret profile settings. Does not change data paths, account identity or credentials.", fields, ["request_id", "profile_id"], false)
+        case .reorderProfile: return ("Move a registered profile before another enabled profile, or to the end when before_profile_id is omitted. Other profile data is unchanged.", ["request_id": uuid, "profile_id": uuid, "before_profile_id": uuid], ["request_id", "profile_id"], false)
+        case .reorderVersion: return ("Move a retained version before another retained version, or to the end when before_version_id is omitted. No builds are removed.", ["request_id": uuid, "version_id": versionID, "before_version_id": versionID], ["request_id", "version_id"], false)
+        case .activate: return ("Ask the manager to activate or switch to a registered instance.", target, Array(target.keys), false)
+        case .restart: return ("Ask the manager to normally close and reopen a registered instance to apply its saved pending desktop version. Never force quit.", target, Array(target.keys), false)
+        case .editInUI: return ("Open the profile editor in the native manager, for supported user-controlled actions such as secure credential entry. No keys are accepted or returned.", target, Array(target.keys), false)
+        case .resetFloatingTabs: return ("Reset the native floating tab position to its default through the manager.", ["request_id": uuid], ["request_id"], false)
+        case .setLaunchAtLogin: return ("Request the manager's launch-at-login preference. macOS approval, if required, remains native and user-controlled.", ["request_id": uuid,"enabled": bool], ["request_id", "enabled"], false)
+        case .setAllNativeMenuBarIcons: return ("Request native menu-bar icon visibility for enabled registered profiles only. Running clients may require normal close before the preference is applied.", ["request_id": uuid,"enabled": bool], ["request_id", "enabled"], false)
+        case .billingStatus: return ("Ask the manager to check whether the registered profile has an existing private billing credential, without exporting key material. Read the receipt for the observed result.", target, Array(target.keys), true)
+        case .showManager: return ("Ask the manager to show its native window.", ["request_id": uuid], ["request_id"], false)
+        case .showSwitcher: return ("Ask the manager to show its native profile quick switcher.", ["request_id": uuid], ["request_id"], false)
+        case .removeProfile: return ("Remove only a CLOSED profile's registration, preserving its chats, account folders and native app data. Requires confirmed=true and an enabled caller other than the target profile.", ["request_id": uuid, "profile_id": uuid, "confirmed": bool], ["request_id", "profile_id", "confirmed"], false)
+        case .refresh: return ("Ask the running manager to refresh its observed state and usage; poll receipt before claiming a refresh completed.", ["request_id": uuid], ["request_id"], false)
+        case .getSettings: return ("Read the nonsecret app settings supported for MCP editing.", [:], [], true)
+        case .updateSettings:
+            var fields: [String: Any] = ["request_id": uuid, "appearance": ["type": "string", "enum": ["System", "Light", "Dark"]]]
+            for field in settingsBooleanFields { fields[field.input] = bool }
+            for field in settingsNumberFields { fields[field.input] = ["type": "integer"] }
+            return ("Update only supplied manager settings. Quick switcher uses shortcut_key_code (0–127, excluding Escape 53) and shortcut_modifiers bitmask (256 command, 512 shift, 2048 option, 4096 control; must include command, option, or control). OS approval remains user-controlled.", fields, ["request_id"], false)
+        case .refreshBilling: return ("Refresh nonsecret API billing usage for an existing configured profile. No credential input or credential disclosure.", target, Array(target.keys), false)
+        case .disconnectBilling: return ("Disconnect the profile's existing private billing connection. Does not revoke provider keys. No credential input.", target, Array(target.keys), false)
         }
-        return ["name": rawValue, "description": description, "annotations": ["readOnlyHint": readOnly, "destructiveHint": self == .quit, "idempotentHint": self != .qualify && self != .download, "openWorldHint": self == .download], "inputSchema": ["type": "object", "properties": properties, "required": properties.keys.filter { $0 != "display_name" }.sorted(), "additionalProperties": false]]
+    }
+
+    var definition: [String: Any] {
+        let spec = schema
+        return ["name": rawValue, "description": spec.description, "annotations": ["readOnlyHint": spec.readOnly && self != .billingStatus,
+            "destructiveHint": self == .quit || self == .restart || self == .removeProfile || self == .disconnectBilling,
+            "idempotentHint": self != .qualify && self != .download, "openWorldHint": self == .download || self == .refreshBilling],
+            "inputSchema": ["type": "object", "properties": spec.properties, "required": spec.required.sorted(), "additionalProperties": false]]
+    }
+
+    private func validate(_ arguments: [String: Any]) throws {
+        let spec = schema
+        guard Set(arguments.keys).isSubset(of: Set(spec.properties.keys)), Set(spec.required).isSubset(of: Set(arguments.keys)) else {
+            throw ClientLibraryError(message: "Supply only the supported tool fields.")
+        }
+        for (key, value) in arguments {
+            guard let spec = spec.properties[key] as? [String: Any], let type = spec["type"] as? String else { continue }
+            if type == "boolean" {
+                guard safeBool(value) != nil else { throw ClientLibraryError(message: "Invalid \(key): expected a boolean.") }
+            } else if type == "integer" {
+                guard let number = safeNumber(value), number.rounded() == number, abs(number) <= Double(Int32.max) else {
+                    throw ClientLibraryError(message: "Invalid \(key): expected an integer.")
+                }
+            } else if type == "string" {
+                guard let string = value as? String, string.count <= (spec["maxLength"] as? Int ?? 4096),
+                      string.count >= (spec["minLength"] as? Int ?? 0), !string.contains("\0") else { throw ClientLibraryError(message: "Invalid \(key).") }
+                if let values = spec["enum"] as? [String], !values.contains(string) { throw ClientLibraryError(message: "Invalid \(key).") }
+                if let pattern = spec["pattern"] as? String, string.range(of: pattern, options: .regularExpression) == nil { throw ClientLibraryError(message: "Invalid \(key).") }
+                if spec["format"] as? String == "uuid", UUID(uuidString: string) == nil { throw ClientLibraryError(message: "Invalid \(key): expected a UUID.") }
+            }
+        }
     }
 
     private func text(_ name: String, _ arguments: [String: Any]) throws -> String {
@@ -491,8 +707,18 @@ private enum VersionTool: String, CaseIterable {
         return result
     }
 
+    private func editableParameters(_ arguments: [String: Any], fields: [(input: String, parameter: String)]) -> [String: String] {
+        var result: [String: String] = [:]
+        for field in fields {
+            if let value = safeBool(arguments[field.input]) { result[field.parameter] = String(value) }
+        }
+        return result
+    }
+
     func run(_ arguments: [String: Any]) async throws -> [String: Any] {
-        let candidates = try profiles()
+        try validate(arguments)
+        let document = try registryDocument()
+        let candidates = try profileRecords(in: document)
         let caller = try registeredCaller(in: candidates)
         guard let callerID = caller.id else { throw BridgeError.unregisteredCaller }
         let directory = URL(fileURLWithPath: registryPath).deletingLastPathComponent()
@@ -512,25 +738,129 @@ private enum VersionTool: String, CaseIterable {
         case .qualify:
             guard let status = ClientQualification(rawValue: try text("status", arguments)) else { throw ClientLibraryError(message: "Unknown qualification status.") }
             return try object(library.qualify(id: text("version_id", arguments), status: status, note: text("note", arguments), name: arguments["display_name"] as? String))
-        case .create, .select, .open, .quit, .probe, .status:
+        case .listProfiles:
+            let values = try candidates.map { try safeProfile($0, document: document) }.sorted {
+                ($0["manualOrder"] as? Int ?? 0) < ($1["manualOrder"] as? Int ?? 0)
+            }
+            return ["profiles": values, "callerProfileId": callerID.uuidString.lowercased()]
+        case .profileStatus:
+            let profile = try targetProfile(arguments["profile_id"], in: candidates)
+            let nativeState: String = try await MainActor.run {
+                let native = try instanceList()
+                let records = native["instances"] as? [[String: Any]] ?? []
+                let client = records.first { $0["profileId"] as? String == profile.id?.uuidString.lowercased() }
+                return client?["nativeClient"] as? String ?? "unverified"
+            }
+            return ["profile": try safeProfile(profile, document: document), "nativeClient": nativeState]
+        case .profileUsage:
+            let profile = try targetProfile(arguments["profile_id"], in: candidates)
+            return ["profileId": profile.id!.uuidString.lowercased(), "usage": safeUsage(profile: profile, document: document)]
+        case .getSettings: return ["settings": safeSettings(document)]
+        default:
             guard let id = UUID(uuidString: try text("request_id", arguments)) else { throw ClientLibraryError(message: "Use a unique request ID.") }
             let queue = ClientVersionRequests(managerDirectory: directory)
             if self == .status { return try object(queue.status(id: id, callerID: callerID)) }
             let action: ClientVersionRequest.Action
             var profileID: UUID?, buildID: String?, name: String?
-            if self == .create {
-                action = .create; buildID = try text("version_id", arguments); name = try text("name", arguments)
-                _ = try library.build(id: buildID!)
-            } else if self == .select {
+            var parameters: [String: String] = [:]
+            switch self {
+            case .create:
+                action = .create
+                let version = arguments["version_id"] as? String ?? "latest"
+                buildID = version.lowercased() == "latest" ? "latest" : version
+                name = try text("name", arguments)
+                if buildID != "latest" { _ = try library.build(id: buildID!) }
+                parameters = editableParameters(arguments, fields: Array(profileEditBooleanFields.filter { $0.input == "automatic_sharing" || $0.input == "start_at_login" }))
+                if let color = arguments["color"] as? String { parameters["color"] = color }
+                if let auth = arguments["auth_mode"] as? String { parameters["authMode"] = auth }
+                let adopting = safeBool(arguments["adopt_existing"]) == true
+                if adopting {
+                    guard buildID == "latest",
+                          let home = arguments["home_path"] as? String, home.hasPrefix("/"),
+                          let data = arguments["data_path"] as? String, data.hasPrefix("/"),
+                          ProfileProcessInspection.canonical(home) != ProfileProcessInspection.canonical(data) else {
+                        throw ClientLibraryError(message: "Adoption requires distinct absolute home_path and data_path and the Latest version.")
+                    }
+                    parameters["adoptExisting"] = "true"
+                    parameters["homePath"] = home
+                    parameters["dataPath"] = data
+                } else if arguments["home_path"] != nil || arguments["data_path"] != nil {
+                    throw ClientLibraryError(message: "Do not provide account paths when creating an isolated profile.")
+                }
+            case .select:
                 action = .select; profileID = try targetProfile(arguments["profile_id"], in: candidates).id
                 let version = try text("version", arguments)
                 if version.caseInsensitiveCompare("Latest") == .orderedSame { buildID = "latest" }
                 else { buildID = try await library.download(version: version).id }
-            } else {
-                action = self == .open ? .open : self == .quit ? .quit : .probe
+            case .open, .quit, .probe, .activate, .restart, .editInUI, .editProfile, .removeProfile, .reorderProfile, .refreshBilling, .disconnectBilling, .billingStatus:
                 profileID = try targetProfile(arguments["profile_id"], in: candidates).id
+                switch self {
+                case .open: action = .open
+                case .quit:
+                    guard profileID != callerID else { throw ClientLibraryError(message: "Use another registered profile to quit this instance and obtain its receipt.") }
+                    action = .quit
+                case .probe: action = .probe
+                case .activate: action = .activate
+                case .restart:
+                    guard profileID != callerID else { throw ClientLibraryError(message: "Use another registered profile to restart this instance and obtain its receipt.") }
+                    action = .restart
+                case .editInUI: action = .editInUI
+                case .refreshBilling: action = .refreshBilling
+                case .disconnectBilling: action = .disconnectBilling
+                case .billingStatus: action = .billingStatus
+                case .editProfile:
+                    action = .editProfile
+                    parameters = editableParameters(arguments, fields: profileEditBooleanFields)
+                    if let name = arguments["name"] as? String { parameters["name"] = name }
+                    if let color = arguments["color"] as? String { parameters["color"] = color }
+                    guard !parameters.isEmpty else { throw ClientLibraryError(message: "Supply at least one editable profile setting.") }
+                case .removeProfile:
+                    action = .removeProfile
+                    guard safeBool(arguments["confirmed"]) == true else { throw ClientLibraryError(message: "Confirm removal of the profile's registration only.") }
+                    guard profileID != callerID else { throw ClientLibraryError(message: "Use another registered profile to remove this registration and obtain its receipt.") }
+                    parameters["confirmed"] = "true"
+                case .reorderProfile:
+                    action = .reorderProfile
+                    if let before = arguments["before_profile_id"] {
+                        let target = try targetProfile(before, in: candidates)
+                        guard let beforeID = target.id, beforeID != profileID else { throw ClientLibraryError(message: "Choose a different destination profile.") }
+                        parameters["beforeProfileID"] = beforeID.uuidString.lowercased()
+                    }
+                default: throw BridgeError.unsupported
+                }
+            case .reorderVersion:
+                action = .reorderVersion
+                buildID = try text("version_id", arguments)
+                _ = try library.build(id: buildID!)
+                if let before = arguments["before_version_id"] as? String {
+                    guard before != buildID else { throw ClientLibraryError(message: "Choose a different destination version.") }
+                    _ = try library.build(id: before)
+                    parameters["beforeVersionID"] = before
+                }
+            case .refresh: action = .refresh
+            case .resetFloatingTabs: action = .resetFloatingTabs
+            case .showManager: action = .showManager
+            case .showSwitcher: action = .showSwitcher
+            case .setLaunchAtLogin, .setAllNativeMenuBarIcons:
+                action = self == .setLaunchAtLogin ? .setLaunchAtLogin : .setAllNativeMenuBarIcons
+                guard let enabled = safeBool(arguments["enabled"]) else { throw ClientLibraryError(message: "Supply enabled as a boolean.") }
+                parameters["enabled"] = String(enabled)
+            case .updateSettings:
+                action = .updateSettings
+                if let key = safeNumber(arguments["shortcut_key_code"]), !(0...127).contains(key) || key == 53 { throw ClientLibraryError(message: "Use a shortcut key code from 0 to 127 other than Escape.") }
+                if let value = safeNumber(arguments["shortcut_modifiers"]) {
+                    let mask = Int(value), allowed = 256 | 512 | 2048 | 4096
+                    guard mask > 0, (mask & ~allowed) == 0, (mask & (256 | 2048 | 4096)) != 0 else { throw ClientLibraryError(message: "Shortcut modifiers must include command, option or control and use supported bits.") }
+                }
+                parameters = editableParameters(arguments, fields: settingsBooleanFields)
+                for field in settingsNumberFields {
+                    if let number = safeNumber(arguments[field.input]) { parameters[field.parameter] = String(Int(number)) }
+                }
+                if let appearance = arguments["appearance"] as? String { parameters["appearance"] = appearance }
+                guard !parameters.isEmpty else { throw ClientLibraryError(message: "Supply at least one editable app setting.") }
+            default: throw BridgeError.unsupported
             }
-            let request = ClientVersionRequest(id: id, callerID: callerID, action: action, profileID: profileID, versionID: buildID, name: name, createdAt: Date())
+            let request = ClientVersionRequest(id: id, callerID: callerID, action: action, profileID: profileID, versionID: buildID, name: name, createdAt: Date(), parameters: parameters.isEmpty ? nil : parameters)
             let result = try queue.enqueue(request)
             DistributedNotificationCenter.default().postNotificationName(ClientVersionRequests.notification, object: nil, userInfo: nil, deliverImmediately: true)
             return try object(result)

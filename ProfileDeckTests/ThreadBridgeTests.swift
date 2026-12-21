@@ -66,11 +66,13 @@ final class ThreadBridgeTests: XCTestCase {
         defer { sqlite3_close(db) }
         XCTAssertEqual(sqlite3_exec(db, "CREATE TABLE deck_state (id INTEGER PRIMARY KEY, schema_version INTEGER, payload BLOB)", nil, nil, nil), SQLITE_OK)
         let payload = try JSONSerialization.data(withJSONObject: ["profiles": [
-            ["id": destinationID, "name": "Destination", "homePath": destination.path, "appPath": app.path],
-            ["id": sourceID, "name": "Source", "homePath": source.path, "appPath": app.path],
+            ["id": destinationID, "name": "Destination", "homePath": destination.path, "appPath": app.path,
+             "color": "blue", "manualOrder": 0, "observedAccount": "private account identifier"],
+            ["id": sourceID, "name": "Source", "homePath": source.path, "appPath": app.path,
+             "color": "green", "manualOrder": 1, "billingSourceID": "private credential identifier"],
             ["id": disabledID, "name": "Disabled", "homePath": root.appendingPathComponent("disabled").path,
              "appPath": app.path, "localThreadLinksEnabled": false]
-        ]])
+        ], "settings": ["appearance": "Dark", "showFloatingTabs": true, "privateSetting": "private setting value"]])
         let hex = payload.map { String(format: "%02x", $0) }.joined()
         XCTAssertEqual(sqlite3_exec(db, "INSERT INTO deck_state VALUES (1, 1, X'\(hex)')", nil, nil, nil), SQLITE_OK)
 
@@ -86,6 +88,11 @@ final class ThreadBridgeTests: XCTestCase {
         environment["CODEX_HOME"] = destination.path
         process.environment = environment
         try process.run()
+        let editRequestID = UUID().uuidString
+        let createRequestID = UUID().uuidString
+        func rpc(_ id: Int, _ name: String, _ arguments: [String: Any] = [:]) -> [String: Any] {
+            ["jsonrpc": "2.0", "id": id, "method": "tools/call", "params": ["name": name, "arguments": arguments]]
+        }
         let calls: [[String: Any]] = [
             ["jsonrpc": "2.0", "id": 1, "method": "initialize", "params": [:]],
             ["jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": [:]],
@@ -106,7 +113,18 @@ final class ThreadBridgeTests: XCTestCase {
                 "name": "list_profile_deck_threads", "arguments": ["profile_id": disabledID]
             ]],
             ["jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": ["name": "list_profile_deck_versions", "arguments": [:]]],
-            ["jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": ["name": "profile_deck_version_request_status", "arguments": ["request_id": UUID().uuidString]]]
+            ["jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": ["name": "profile_deck_version_request_status", "arguments": ["request_id": UUID().uuidString]]],
+            rpc(12, "list_profile_deck_profiles"),
+            rpc(13, "get_profile_deck_settings"),
+            rpc(14, "get_profile_deck_profile_usage", ["profile_id": sourceID]),
+            rpc(15, "edit_profile_deck_profile", ["request_id": editRequestID, "profile_id": sourceID, "name": "Updated", "color": "purple"]),
+            rpc(16, "edit_profile_deck_profile", ["request_id": editRequestID, "profile_id": sourceID, "name": "Updated", "color": "purple"]),
+            rpc(17, "edit_profile_deck_profile", ["request_id": editRequestID, "profile_id": sourceID, "name": "Conflict"]),
+            rpc(18, "edit_profile_deck_profile", ["request_id": UUID().uuidString, "profile_id": sourceID, "admin_key": "fixture-forbidden-field"]),
+            rpc(19, "get_profile_deck_profile_status", ["profile_id": disabledID]),
+            rpc(20, "remove_profile_deck_registration", ["request_id": UUID().uuidString, "profile_id": sourceID, "confirmed": false]),
+            rpc(21, "create_profile_deck_versioned_instance", ["request_id": createRequestID, "name": "Latest fixture"]),
+            rpc(22, "profile_deck_version_request_status", ["request_id": editRequestID])
         ]
 
         for call in calls {
@@ -146,6 +164,39 @@ final class ThreadBridgeTests: XCTestCase {
         let names = tools.compactMap { $0["name"] as? String }
         XCTAssertTrue(names.contains("create_profile_deck_versioned_instance"))
         XCTAssertTrue(names.contains("test_profile_deck_version_execution"))
+        let managementTools = ["list_profile_deck_profiles", "get_profile_deck_profile_status", "get_profile_deck_profile_usage",
+                               "edit_profile_deck_profile", "reorder_profile_deck_profile", "reorder_profile_deck_version",
+                               "activate_profile_deck_instance", "remove_profile_deck_registration", "refresh_profile_deck",
+                               "get_profile_deck_settings", "update_profile_deck_settings", "refresh_profile_deck_billing",
+                               "disconnect_profile_deck_billing", "restart_profile_deck_instance", "open_profile_deck_editor",
+                               "reset_profile_deck_floating_tabs", "set_profile_deck_launch_at_login", "set_profile_deck_native_menu_bar_icons",
+                               "get_profile_deck_billing_status", "show_profile_deck_manager", "show_profile_deck_switcher"]
+        XCTAssertTrue(managementTools.allSatisfy(names.contains))
+        XCTAssertEqual(Set(names).count, names.count)
+        let listedProfiles = try XCTUnwrap((response(12)["structuredContent"] as? [String: Any])?["profiles"] as? [[String: Any]])
+        XCTAssertEqual(listedProfiles.compactMap { $0["name"] as? String }, ["Destination", "Source"])
+        for record in listedProfiles {
+            XCTAssertNil(record["homePath"])
+            XCTAssertNil(record["observedAccount"])
+            XCTAssertNil(record["billingSourceID"])
+        }
+        let settings = try XCTUnwrap((response(13)["structuredContent"] as? [String: Any])?["settings"] as? [String: Any])
+        XCTAssertEqual(settings["appearance"] as? String, "Dark")
+        XCTAssertNil(settings["privateSetting"])
+        let usage = try XCTUnwrap((response(14)["structuredContent"] as? [String: Any])?["usage"] as? [String: Any])
+        XCTAssertEqual(usage["availability"] as? String, "not_observed")
+        for callID in [15, 16, 22] {
+            let receipt = try XCTUnwrap(response(callID)["structuredContent"] as? [String: Any])
+            XCTAssertEqual(receipt["state"] as? String, "pending")
+            let request = try XCTUnwrap(receipt["request"] as? [String: Any])
+            XCTAssertEqual((request["parameters"] as? [String: String])?["name"], "Updated")
+            XCTAssertEqual((request["parameters"] as? [String: String])?["color"], "purple")
+        }
+        for callID in [17, 18, 19, 20] { XCTAssertEqual(try response(callID)["isError"] as? Bool, true) }
+        let create = try XCTUnwrap(response(21)["structuredContent"] as? [String: Any])
+        XCTAssertEqual(create["state"] as? String, "pending")
+        XCTAssertEqual((create["request"] as? [String: Any])?["versionID"] as? String, "latest")
+
         let listedVersions = try XCTUnwrap((response(10)["structuredContent"] as? [String: Any])?["versions"] as? [[String: Any]])
         XCTAssertTrue(listedVersions.isEmpty)
         XCTAssertEqual(try response(11)["isError"] as? Bool, true)

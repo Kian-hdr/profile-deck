@@ -91,7 +91,21 @@ Open **Add Profile** or **Edit Profile** and choose a **Version**. Latest follow
 
 **Versions** is an inventory of retained releases, their bundled Codex versions, and the profiles using them. Open an assigned profile from its row. Use the options menu to assign that version to another profile, create a separate profile, verify its signature or run a read-only CLI execution probe. Click the qualification label to give a build a personal name and record its dated status and notes. A successful signature check or launch alone does not prove authenticated tool execution.
 
-The local MCP provides recent and installed versions, import/download, signature verification, custom names and qualification, version selection for existing profiles, separate profile creation, normal open/quit, execution probe and operation status. Profile changes are handled by the running manager; queued selections apply after normal shutdown. Use `profile_deck_version_request_status` to read the actual receipt. The official recent-release feed is `https://persistent.oaistatic.com/codex-app-prod/appcast.xml`.
+The official recent-release feed is `https://persistent.oaistatic.com/codex-app-prod/appcast.xml`.
+
+### Local MCP management
+
+The signed local MCP bridge exposes the same profile and version operations used by the manager. It validates the originating registered profile and returns structured results. Use `tools/list` on a fresh connection for the current schema.
+
+| Area | MCP operations |
+| --- | --- |
+| Profiles | List registered profiles and status, create a separate profile, adopt existing folders, edit settings, reorder, and remove registration while preserving account files. Open, activate, normally quit, and apply a pending version through a normal restart. |
+| Versions | List installed and recent releases, import, download, verify, qualify and name, assign a release, reorder, and run an isolated execution probe. |
+| Usage and billing | Read dated usage observations, request a cost refresh, inspect provider connection status, disconnect an existing local billing credential, and open the secure native profile editor. |
+| App settings | Read and update preference settings, floating tabs, profile startup behavior, native menu icons, and login-item state through supported macOS APIs. |
+| Coordination | Discover registered instances, list and read authorized local threads, register agents, send and acknowledge local coordination messages. |
+
+For manager-backed changes, pass a unique `request_id` and poll `profile_deck_version_request_status` until it returns a terminal receipt. Reusing the same ID for the same request is safe; a conflicting request is rejected. Existing ChatGPT sessions and account data are preserved. Native provider sign-in, secure key entry, permission grants and any required system confirmation stay in their supported UI. MCP arguments and receipts never carry billing/API key values. The bridge has no force-quit or data-deletion operation. If a Codex session predates an updated signed bridge, a new session or normal reconnect is needed to discover new tools.
 
 ### Background capability setup
 

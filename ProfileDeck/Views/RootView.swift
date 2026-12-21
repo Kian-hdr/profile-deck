@@ -16,7 +16,7 @@ struct RootView: View {
         DeckLogic.manuallyOrdered(model.deck.profiles)
     }
 
-    var body: some View {
+    private var tabs: some View {
         TabView(selection: $model.section) {
             Tab("Profiles", systemImage: "person.crop.rectangle.stack", value: AppSection.profiles) {
                 content
@@ -43,6 +43,13 @@ struct RootView: View {
                 }
             }
         }
+    }
+
+    var body: some View {
+        tabs
+            .onChange(of: model.requestedEditorProfileID, initial: true) { _, id in
+                presentRequestedEditor(id)
+            }
             .sheet(item: $creationRequest) { request in ProfileEditor(model: model, preferredVersionID: request.versionID) }
             .sheet(item: $editingProfile) { ProfileEditor(model: model, existing: $0) }
             .alert("Remove registration?", isPresented: confirmation($removingProfile),
@@ -75,6 +82,17 @@ struct RootView: View {
             } message: {
                 Text(model.errorMessage ?? "")
             }
+    }
+
+    private func presentRequestedEditor(_ id: UUID?) {
+        guard let id else { return }
+        model.requestedEditorProfileID = nil
+        guard creationRequest == nil, editingProfile == nil,
+              removingProfile == nil, quittingProfile == nil,
+              let profile = model.deck.profiles.first(where: { $0.id == id }) else { return }
+        model.section = .profiles
+        selectedProfileID = id
+        editingProfile = profile
     }
 
     @ViewBuilder private var content: some View {
