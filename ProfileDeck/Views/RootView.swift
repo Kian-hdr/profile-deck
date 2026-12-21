@@ -5,8 +5,8 @@ struct RootView: View {
     @State private var selectedProfileID: UUID?
     @State private var navigatingWithKeyboard = false
     @FocusState private var listFocused: Bool
-    @State private var addingProfile = false
-    @State private var preferredVersionID: String?
+    private struct CreationRequest: Identifiable { let id = UUID(); let versionID: String? }
+    @State private var creationRequest: CreationRequest?
     @State private var editingProfile: Profile?
     @State private var removingProfile: Profile?
     @State private var quittingProfile: Profile?
@@ -23,8 +23,7 @@ struct RootView: View {
             }
             Tab("Versions", systemImage: "square.stack.3d.up", value: AppSection.versions) {
                 ClientVersionsView(model: model) { build in
-                    preferredVersionID = build.id
-                    addingProfile = true
+                    creationRequest = CreationRequest(versionID: build.id)
                 }
             }
             Tab("Settings", systemImage: "gear", value: AppSection.settings) {
@@ -35,7 +34,7 @@ struct RootView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 if model.section == .profiles {
-                    Button { preferredVersionID = nil; addingProfile = true } label: {
+                    Button { creationRequest = CreationRequest(versionID: nil) } label: {
                         Label("Add Profile", systemImage: "plus")
                     }
                     .help("Add Profile")
@@ -44,7 +43,7 @@ struct RootView: View {
                 }
             }
         }
-            .sheet(isPresented: $addingProfile, onDismiss: { preferredVersionID = nil }) { ProfileEditor(model: model, preferredVersionID: preferredVersionID) }
+            .sheet(item: $creationRequest) { request in ProfileEditor(model: model, preferredVersionID: request.versionID) }
             .sheet(item: $editingProfile) { ProfileEditor(model: model, existing: $0) }
             .alert("Remove registration?", isPresented: confirmation($removingProfile),
                    presenting: removingProfile) { profile in
@@ -85,7 +84,7 @@ struct RootView: View {
         } else if !profiles.isEmpty {
             ScrollViewReader { scroll in
                 profileList
-                    .listStyle(.inset)
+                    .listStyle(.plain)
                     .accessibilityLabel("Profiles")
                     .focusable()
                     .focused($listFocused)
@@ -112,7 +111,7 @@ struct RootView: View {
             ContentUnavailableView {
                 Label("No Profiles", systemImage: "person.crop.rectangle.stack")
             } actions: {
-                Button("Add Profile") { addingProfile = true }
+                Button("Add Profile") { creationRequest = CreationRequest(versionID: nil) }
             }
         }
     }
@@ -155,6 +154,7 @@ struct RootView: View {
         let running = state == .open
         let transitioning = state?.isTransitioning == true
         let pendingRestart = running && profile.pendingClientVersion != nil
+        let hasDetailedUsage = snapshot?.apiSpend != nil || !(snapshot?.windows.isEmpty ?? true)
         let actionTitle = pendingRestart ? "Restart" : running ? "Switch To" : "Open"
         return GroupBox {
             VStack(alignment: .leading, spacing: 14) {
@@ -173,6 +173,10 @@ struct RootView: View {
                                 Text(version).lineLimit(1).truncationMode(.tail).foregroundStyle(.secondary)
                             }
                         }.font(.caption)
+                        if !hasDetailedUsage && (snapshot?.error != nil || profile.authMode == .apiKey) {
+                            Text(profile.authMode == .apiKey ? "API costs unavailable" : "Usage unavailable")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer(minLength: 12)
                     HStack(spacing: 8) {
@@ -195,7 +199,7 @@ struct RootView: View {
                         else { primary.buttonStyle(.bordered) }
                     }.fixedSize(horizontal: true, vertical: false)
                 }
-                if snapshot != nil || profile.authMode == .apiKey {
+                if hasDetailedUsage {
                     Divider()
                     ManagerUsageView(profile: profile, snapshot: snapshot)
                         .padding(.leading, 56)

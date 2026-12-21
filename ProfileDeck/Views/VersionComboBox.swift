@@ -11,6 +11,7 @@ struct VersionComboBox: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSComboBox {
         let control = NSComboBox(frame: .zero)
+        control.stringValue = text
         control.delegate = context.coordinator
         control.isEditable = true
         control.isSelectable = true
@@ -28,13 +29,14 @@ struct VersionComboBox: NSViewRepresentable {
     func updateNSView(_ control: NSComboBox, context: Context) {
         let coordinator = context.coordinator
         coordinator.text = $text
+        coordinator.updating = true
+        defer { coordinator.updating = false }
         let options = ["Latest"] + versions
         if options != coordinator.options {
             coordinator.options = options
-            let current = control.stringValue
             control.removeAllItems()
             control.addItems(withObjectValues: options)
-            control.stringValue = current.isEmpty ? text : current
+            control.stringValue = text
         }
         if control.stringValue != text { control.stringValue = text }
     }
@@ -42,13 +44,14 @@ struct VersionComboBox: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, NSComboBoxDelegate {
         var text: Binding<String>
         var options: [String] = []
+        var updating = false
         init(text: Binding<String>) { self.text = text }
         func controlTextDidChange(_ notification: Notification) {
-            guard let combo = notification.object as? NSComboBox else { return }
+            guard !updating, let combo = notification.object as? NSComboBox else { return }
             text.wrappedValue = combo.stringValue
         }
         func comboBoxSelectionDidChange(_ notification: Notification) {
-            guard let combo = notification.object as? NSComboBox, let selected = combo.objectValueOfSelectedItem as? String else { return }
+            guard !updating, let combo = notification.object as? NSComboBox, let selected = combo.objectValueOfSelectedItem as? String else { return }
             text.wrappedValue = selected
         }
         func comboBox(_ comboBox: NSComboBox, completedString string: String) -> String? {

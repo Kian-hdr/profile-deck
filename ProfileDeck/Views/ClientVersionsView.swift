@@ -38,7 +38,9 @@ struct ClientVersionsView: View {
                         Spacer(minLength: 0)
                     }.tag(build.id).padding(.vertical, 5)
                 }.listStyle(.sidebar)
-            }.frame(minWidth: 180, idealWidth: 216, maxWidth: 270)
+                    .scrollContentBackground(.hidden)
+            }.frame(minWidth: 172, idealWidth: 206, maxWidth: 230)
+                .background(.regularMaterial)
             if let build = selectedBuild {
                 ScrollView {
                     versionDetail(build).padding(20).frame(maxWidth: 760)
@@ -93,11 +95,9 @@ struct ClientVersionsView: View {
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
-                    LabeledContent("Desktop", value: build.version)
+                    HStack { Text("Codex"); Spacer(); Text(build.codexVersion.replacingOccurrences(of: "codex-cli ", with: "")).foregroundStyle(.secondary) }
                     Divider()
-                    LabeledContent("Codex", value: build.codexVersion.replacingOccurrences(of: "codex-cli ", with: ""))
-                    Divider()
-                    LabeledContent("Build", value: build.build)
+                    HStack { Text("Build"); Spacer(); Text(build.build).foregroundStyle(.secondary) }
                     Divider()
                     HStack {
                         Label("Signature", systemImage: "checkmark.shield")
