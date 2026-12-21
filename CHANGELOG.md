@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (build 67, local candidate)
+## 0.4.0 (build 68, local candidate)
 
 - Retain and verify multiple signed ChatGPT desktop builds, with bundled Codex version and editable qualification records.
 - Select Latest or a recent/typed version in Add or Edit Profile; missing verified releases download automatically. Existing profiles queue version changes until the next safe open with a same-account recovery copy; Versions shows their assignments, names and qualification.

@@ -12,11 +12,11 @@ struct CardReorderLayout<ID: Hashable>: Equatable {
     var sourceIndex: Int? { ids.firstIndex(of: source) }
     var remaining: [ID] { ids.filter { $0 != source } }
 
-    func destination(translation: CGFloat) -> Int? {
-        guard let sourceFrame = frames[source], sourceIndex != nil,
-              ids.allSatisfy({ frames[$0] != nil }) else { return nil }
-        let center = sourceFrame.midY + translation
-        return remaining.firstIndex { id in frames[id].map { center < $0.midY } ?? false } ?? remaining.count
+    /// Compare the pointer itself to neighboring midpoints. This keeps a tall,
+    /// expanded version card reorderable when it is grabbed by its header.
+    func destination(pointerY: CGFloat) -> Int? {
+        guard sourceIndex != nil, ids.allSatisfy({ frames[$0] != nil }) else { return nil }
+        return remaining.firstIndex { id in frames[id].map { pointerY < $0.midY } ?? false } ?? remaining.count
     }
 
     func beforeID(at destination: Int) -> ID? {

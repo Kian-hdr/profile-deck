@@ -74,7 +74,7 @@ struct CardReorderStack<ID: Hashable, Content: View>: View {
                 guard !cancelled else { return }
                 if dragLayout == nil {
                     let layout = CardReorderLayout(ids: ids, source: id, frames: geometry.frames, spacing: cardSpacing)
-                    guard let index = layout.sourceIndex, layout.destination(translation: 0) != nil else { return }
+                    guard let index = layout.sourceIndex, layout.destination(pointerY: value.startLocation.y) != nil else { return }
                     dragLayout = layout
                     dragDestination = index
                     returningCardID = nil
@@ -83,7 +83,7 @@ struct CardReorderStack<ID: Hashable, Content: View>: View {
                 // The dragged card moves directly. Its neighbors spring only
                 // when crossing a new destination midpoint.
                 dragOffset = value.translation.height
-                if let destination = layout.destination(translation: dragOffset), destination != dragDestination {
+                if let destination = layout.destination(pointerY: value.location.y), destination != dragDestination {
                     withAnimation(reduceMotion ? nil : .interactiveSpring(response: 0.24, dampingFraction: 0.88)) {
                         dragDestination = destination
                     }
@@ -91,7 +91,7 @@ struct CardReorderStack<ID: Hashable, Content: View>: View {
             }
             .onEnded { value in
                 guard !cancelled, let layout = dragLayout, layout.source == id else { return }
-                if let destination = layout.destination(translation: value.translation.height) { dragDestination = destination }
+                if let destination = layout.destination(pointerY: value.location.y) { dragDestination = destination }
                 finishDrag(commit: layout.acceptsDrop(at: value.location))
             }
     }

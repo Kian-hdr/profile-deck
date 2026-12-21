@@ -61,10 +61,10 @@ final class DeckLogicTests: XCTestCase {
                       b: CGRect(x: 0, y: 70, width: 300, height: 100),
                       c: CGRect(x: 0, y: 180, width: 300, height: 72)]
         let layout = CardReorderLayout(ids: [a, b, c], source: b, frames: frames, spacing: 10)
-        XCTAssertEqual(layout.destination(translation: 0), 1)
-        XCTAssertEqual(layout.destination(translation: -120), 0)
+        XCTAssertEqual(layout.destination(pointerY: 120), 1)
+        XCTAssertEqual(layout.destination(pointerY: 0), 0)
         XCTAssertEqual(layout.offset(for: a, destination: 0), 110)
-        XCTAssertEqual(layout.destination(translation: 150), 2)
+        XCTAssertEqual(layout.destination(pointerY: 270), 2)
         XCTAssertEqual(layout.offset(for: c, destination: 2), -110)
         XCTAssertEqual(layout.offset(for: a, destination: 1), 0)
         XCTAssertEqual(layout.beforeID(at: 0), a)
@@ -72,6 +72,17 @@ final class DeckLogicTests: XCTestCase {
         XCTAssertTrue(layout.acceptsDrop(at: CGPoint(x: 150, y: 250)))
         XCTAssertFalse(layout.acceptsDrop(at: CGPoint(x: 500, y: 250)))
         XCTAssertFalse(layout.acceptsDrop(at: CGPoint(x: 150, y: 400)))
+    }
+
+    func testExpandedVersionCanReorderFromHeaderWithoutMovingItsCenterPastNeighbor() throws {
+        let older = "older", expanded = "expanded"
+        let frames = [older: CGRect(x: 0, y: 0, width: 300, height: 65),
+                      expanded: CGRect(x: 0, y: 75, width: 300, height: 320)]
+        let layout = CardReorderLayout(ids: [older, expanded], source: expanded, frames: frames, spacing: 10)
+        XCTAssertEqual(layout.destination(pointerY: 90), 1)
+        XCTAssertEqual(layout.destination(pointerY: 20), 0)
+        XCTAssertEqual(layout.beforeID(at: 0), older)
+        XCTAssertEqual(layout.offset(for: older, destination: 0), 330)
     }
 
     func testCancelledAndNoOpMovesPreserveExactProfileRecords() {
