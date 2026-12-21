@@ -24,6 +24,7 @@ struct DeckSettingsView: View {
                 )).disabled(model.isDemo || model.isLoading)
                 loginItemStatus
             }
+            MCPConnectionSettings(model: model)
             Section("Appearance") {
                 Picker("Appearance", selection: binding(\.appearance)) { ForEach(["System", "Light", "Dark"], id: \.self) { Text($0).tag($0) } }
                 Toggle("High contrast floating tabs", isOn: Binding(

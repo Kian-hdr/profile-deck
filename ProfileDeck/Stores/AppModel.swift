@@ -1373,6 +1373,15 @@ import OSLog
     func saveInstructions(text: String, expectedHash: String) async throws { beginUpdateWork(); defer { endUpdateWork() }; try requireLiveOperation(); let tx = try await shared.saveInstructions(world: deck.world, text: text, expectedHash: expectedHash); deck.transactions.append(tx); deck.world.revision = UUID().uuidString; persist(); await refresh() }
     func restore(_ transaction: ConfigurationTransaction) { guard allowLiveOperation() else { return }; beginUpdateWork(); Task { defer { endUpdateWork() }; do { try await shared.restore(transaction: transaction); if let i = deck.transactions.firstIndex(where: { $0.id == transaction.id }) { deck.transactions[i].state = .restored }; persist(); await refresh() } catch { report(error) } } }
     func performIntegration(action: String, integration: IntegrationStatus) { guard allowLiveOperation() else { return }; beginUpdateWork(); Task { defer { endUpdateWork() }; do { let result = try await integrations.perform(action: action, integration: integration, profiles: deck.profiles, world: deck.world); deck.transactions.append(contentsOf: result); persist(); await refreshIntegrations() } catch { report(error) } } }
+    func mcpConnectionConfiguration(for profileID: UUID) -> MCPConnectionConfiguration? {
+        guard !isDemo, registryLoaded, canSave,
+              let profile = deck.profiles.first(where: { $0.id == profileID && $0.localThreadLinksEnabled != false }),
+              let executable = Bundle.main.resourceURL?.appendingPathComponent("ProfileDeckThreadBridge"),
+              FileManager.default.isExecutableFile(atPath: executable.path) else { return nil }
+        return MCPConnectionConfiguration(executablePath: executable.path, profileHome: profile.canonicalHome,
+                                          registryPath: storageDirectory.appendingPathComponent("deck.sqlite").path)
+    }
+
     func enableLocalThreadLinks(profileID: UUID?) {
         guard allowLiveOperation(), let index = deck.profiles.firstIndex(where: { $0.id == profileID }) else { return }
         deck.profiles[index].localThreadLinksEnabled = true
@@ -1400,11 +1409,11 @@ import OSLog
         defer { configuringLocalThreadLinks.remove(profile.id) }
         guard let current = deck.profiles.first(where: { $0.id == profile.id }), current.localThreadLinksEnabled == true,
               current.canonicalHome == profile.canonicalHome else { return }
-        guard let executable = Bundle.main.resourceURL?.appendingPathComponent("ProfileDeckThreadBridge"),
-              FileManager.default.isExecutableFile(atPath: executable.path) else {
+        guard let connection = mcpConnectionConfiguration(for: current.id) else {
             errorMessage = "The local thread reader is missing from this Profile Deck build."
             return
         }
+        let executable = URL(fileURLWithPath: connection.executablePath)
         if (await native.inspect(profile: current)).state != .closed {
             pendingLocalThreadLinkIDs.insert(profile.id)
             return
@@ -1414,7 +1423,7 @@ import OSLog
         attemptedLocalThreadLinks.insert(profile.id)
         beginUpdateWork(); defer { endUpdateWork() }
         do {
-            let key = "profile_deck_threads"
+            let key = MCPConnectionConfiguration.serverName
             let config = try await shared.readConfiguration(current)
             let configured = config.values["mcp_servers"]?.object?[key]?.object
             var desired = configured ?? [:]
@@ -1428,7 +1437,7 @@ import OSLog
                 }
             }
             var environment = configured?["env"]?.object ?? [:]
-            let registry = storageDirectory.appendingPathComponent("deck.sqlite").path
+            let registry = connection.registryPath
             if let customHome = environment["CODEX_HOME"]?.string,
                NativeAdapter.canonical(customHome) != current.canonicalHome {
                 pendingLocalThreadLinkIDs.remove(current.id)
