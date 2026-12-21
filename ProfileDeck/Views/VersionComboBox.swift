@@ -46,6 +46,28 @@ struct VersionComboBox: NSViewRepresentable {
         var options: [String] = []
         var updating = false
         init(text: Binding<String>) { self.text = text }
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            guard let combo = notification.object as? NSComboBox else { return }
+            placeCaretAfterSelection(in: combo)
+        }
+
+        func comboBoxWillDismiss(_ notification: Notification) {
+            guard let combo = notification.object as? NSComboBox else { return }
+            placeCaretAfterSelection(in: combo)
+        }
+
+        // AppKit selects the entire value on focus and menu dismissal. Keep
+        // ordinary focus and menu selections readable without disturbing the
+        // partial selection that AppKit uses for typed autocomplete.
+        private func placeCaretAfterSelection(in combo: NSComboBox) {
+            DispatchQueue.main.async { [weak combo] in
+                guard let combo, let editor = combo.currentEditor() else { return }
+                let length = editor.string.utf16.count
+                guard length > 0, editor.selectedRange == NSRange(location: 0, length: length) else { return }
+                editor.selectedRange = NSRange(location: length, length: 0)
+            }
+        }
+
         func controlTextDidChange(_ notification: Notification) {
             guard !updating, let combo = notification.object as? NSComboBox else { return }
             text.wrappedValue = combo.stringValue
@@ -53,6 +75,7 @@ struct VersionComboBox: NSViewRepresentable {
         func comboBoxSelectionDidChange(_ notification: Notification) {
             guard !updating, let combo = notification.object as? NSComboBox, let selected = combo.objectValueOfSelectedItem as? String else { return }
             text.wrappedValue = selected
+            placeCaretAfterSelection(in: combo)
         }
         func comboBox(_ comboBox: NSComboBox, completedString string: String) -> String? {
             options.first { $0.lowercased().hasPrefix(string.lowercased()) }
