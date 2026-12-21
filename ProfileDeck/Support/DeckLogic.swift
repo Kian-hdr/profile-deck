@@ -50,11 +50,16 @@ nonisolated enum DeckLogic {
         let existing = Set(ordered.map(\.id))
         let visible = visibleIDs.filter { existing.contains($0) }
         guard visible.contains(movingID), Set(visible).count == visible.count else { return nil }
+        // A drop whose destination disappeared must not silently move an
+        // unrelated profile to the end. A cancelled/self drop is a no-op.
+        if let beforeID, !visible.contains(beforeID) { return nil }
+        if beforeID == movingID { return profiles }
         var reordered = visible
         guard let source = reordered.firstIndex(of: movingID) else { return nil }
         reordered.remove(at: source)
         let destination = beforeID.flatMap { reordered.firstIndex(of: $0) } ?? reordered.endIndex
         reordered.insert(movingID, at: destination)
+        if reordered == visible { return profiles }
 
         let visibleSet = Set(visible)
         let slots = ordered.indices.filter { visibleSet.contains(ordered[$0].id) }

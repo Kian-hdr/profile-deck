@@ -21,69 +21,47 @@ struct ProfileEditor: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(existing == nil ? "Add Profile" : "Edit Profile")
                 .font(.headline)
-            TextField("Nickname", text: $name)
-                .textFieldStyle(.roundedBorder)
-                .focused($nameFocused)
-                .accessibilityLabel("Nickname")
-            LabeledContent("Profile color") {
-                HStack(spacing: 8) {
-                    ForEach(ProfileAccent.allCases, id: \.self) { option in
-                        Button { accent = option } label: {
-                            ZStack {
-                                Circle().fill(option.color).frame(width: 20, height: 20)
-                                if accent == option {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(.black)
-                                }
-                            }
-                            .frame(width: 28, height: 28)
-                            .contentShape(Rectangle())
-                            .overlay {
-                                if accent == option {
-                                    Circle().strokeBorder(.primary.opacity(0.65), lineWidth: 1)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .help(option.rawValue.capitalized)
-                        .accessibilityLabel(option.rawValue.capitalized)
-                        .accessibilityAddTraits(accent == option ? .isSelected : [])
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 13) {
+                GridRow {
+                    Text("Nickname")
+                    TextField("", text: $name)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($nameFocused)
+                        .accessibilityLabel("Nickname")
+                        .frame(maxWidth: .infinity)
+                }
+                GridRow {
+                    Text("Profile color")
+                    colorPicker
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                GridRow(alignment: .top) {
+                    Text("Version").padding(.top, 4)
+                    versionPicker
+                }
+                GridRow {
+                    Text("Shared resources")
+                    Toggle("Connect automatically", isOn: $automaticSharing)
+                        .help("Connect shared skills and eligible integrations to this profile.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if existing == nil {
+                    GridRow {
+                        Text("Profile folders")
+                        ProfileFolderPicker(adopting: $adopting)
+                            .frame(height: 26)
+                            .frame(maxWidth: .infinity)
                     }
-                }
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 10) {
-                    Text("Version").frame(width: 88, alignment: .leading)
-                    VersionComboBox(text: $versionText, versions: model.versionOptionLabels)
-                        .frame(height: 26)
-                }
-                if versionText.range(of: #"^[0-9.]+$"#, options: .regularExpression) != nil, !model.availableClientVersions.contains(versionText),
-                   let offered = ClientVersionLibrary.suggestions(model.availableClientVersions, query: versionText).first,
-                   offered != versionText {
-                    Button("Suggested: \(offered)") { versionText = offered }
-                        .buttonStyle(.plain).foregroundStyle(.tint).font(.caption)
-                        .padding(.leading, 98)
-                }
-                if let selected = model.resolveVersionChoice(versionText), let build = model.clientBuilds.first(where: { $0.version == selected }) {
-                    Label(build.qualification.rawValue, systemImage: build.qualification.symbol)
-                        .font(.caption).foregroundStyle(.secondary).padding(.leading, 98)
-                }
-                if existing != nil && model.resolveVersionChoice(versionText) != initialVersionText {
-                    Text("Applies after normal close, with a recovery copy.")
-                        .font(.caption).foregroundStyle(.secondary).padding(.leading, 98)
-                }
-            }
-            Toggle("Automatically connect shared resources", isOn: $automaticSharing)
-                .help("Connect shared skills and eligible integrations to this profile.")
-            if existing == nil {
-                Picker("Profile folders", selection: $adopting) {
-                    Text("Automatic").tag(false)
-                    Text("Choose existing folders…").tag(true)
-                }
-                if adopting {
-                    PathPicker(title: "Profile home", path: $home)
-                    PathPicker(title: "Application data", path: $data)
+                    if adopting {
+                        GridRow {
+                            Text("Profile home")
+                            PathPicker(title: "Profile home", path: $home)
+                        }
+                        GridRow {
+                            Text("Application data")
+                            PathPicker(title: "Application data", path: $data)
+                        }
+                    }
                 }
             }
             if let error {
@@ -119,6 +97,57 @@ struct ProfileEditor: View {
             nameFocused = true
         }
 
+    }
+
+    private var colorPicker: some View {
+        HStack(spacing: 8) {
+            ForEach(ProfileAccent.allCases, id: \.self) { option in
+                Button { accent = option } label: {
+                    ZStack {
+                        Circle().fill(option.color).frame(width: 20, height: 20)
+                        if accent == option {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.black)
+                        }
+                    }
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+                    .overlay {
+                        if accent == option {
+                            Circle().strokeBorder(.primary.opacity(0.65), lineWidth: 1)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .help(option.rawValue.capitalized)
+                .accessibilityLabel(option.rawValue.capitalized)
+                .accessibilityAddTraits(accent == option ? .isSelected : [])
+            }
+        }
+    }
+
+    private var versionPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VersionComboBox(text: $versionText, versions: model.versionOptionLabels)
+                .frame(height: 26)
+                .frame(maxWidth: .infinity)
+            if versionText.range(of: #"^[0-9.]+$"#, options: .regularExpression) != nil, !model.availableClientVersions.contains(versionText),
+               let offered = ClientVersionLibrary.suggestions(model.availableClientVersions, query: versionText).first,
+               offered != versionText {
+                Button("Suggested: \(offered)") { versionText = offered }
+                    .buttonStyle(.plain).foregroundStyle(.tint).font(.caption)
+            }
+            if let selected = model.resolveVersionChoice(versionText), let build = model.clientBuilds.first(where: { $0.version == selected }) {
+                Label(build.qualification.rawValue, systemImage: build.qualification.symbol)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if existing != nil && model.resolveVersionChoice(versionText) != initialVersionText {
+                Text("Applies after normal close, with a recovery copy.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var buttonTitle: String {

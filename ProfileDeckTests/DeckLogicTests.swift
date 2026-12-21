@@ -40,6 +40,45 @@ final class DeckLogicTests: XCTestCase {
         XCTAssertEqual(DeckLogic.notificationKeys(snapshot:a,settings:DeckSettings(),now:now).map(\.0),DeckLogic.notificationKeys(snapshot:b,settings:DeckSettings(),now:now).map(\.0))
         let unknown=UsageSnapshot(profileID:UUID(),windows:[w]); XCTAssertTrue(DeckLogic.notificationKeys(snapshot:unknown,settings:DeckSettings()).isEmpty)
     }
+    func testDragLayoutMovesVariableHeightNeighborsAndReverses() throws {
+        let a = UUID(), b = UUID(), c = UUID()
+        let frames = [a: CGRect(x: 0, y: 0, width: 300, height: 60),
+                      b: CGRect(x: 0, y: 70, width: 300, height: 100),
+                      c: CGRect(x: 0, y: 180, width: 300, height: 72)]
+        let layout = ProfileReorderLayout(ids: [a, b, c], source: b, frames: frames, spacing: 10)
+        XCTAssertEqual(layout.destination(translation: 0), 1)
+        XCTAssertEqual(layout.destination(translation: -120), 0)
+        XCTAssertEqual(layout.offset(for: a, destination: 0), 110)
+        XCTAssertEqual(layout.destination(translation: 150), 2)
+        XCTAssertEqual(layout.offset(for: c, destination: 2), -110)
+        XCTAssertEqual(layout.offset(for: a, destination: 1), 0)
+        XCTAssertEqual(layout.beforeID(at: 0), a)
+        XCTAssertNil(layout.beforeID(at: 2))
+        XCTAssertTrue(layout.acceptsDrop(at: CGPoint(x: 150, y: 250)))
+        XCTAssertFalse(layout.acceptsDrop(at: CGPoint(x: 500, y: 250)))
+        XCTAssertFalse(layout.acceptsDrop(at: CGPoint(x: 150, y: 400)))
+    }
+
+    func testCancelledAndNoOpMovesPreserveExactProfileRecords() {
+        let a = profile("A", order: 0), b = profile("B", order: 3), c = profile("C", order: 7)
+        let items = [a, b, c]
+        let ids = items.map(\.id)
+        XCTAssertEqual(DeckLogic.manualReordering(items, moving: b.id, before: b.id, visibleIDs: ids), items)
+        XCTAssertEqual(DeckLogic.manualReordering(items, moving: b.id, before: c.id, visibleIDs: ids), items)
+        XCTAssertEqual(DeckLogic.manualReordering(items, moving: c.id, before: nil, visibleIDs: ids), items)
+        XCTAssertNil(DeckLogic.manualReordering(items, moving: b.id, before: UUID(), visibleIDs: ids))
+    }
+
+    func testRepeatedProfileMovesPreserveIdentitiesAndRestoreOrder() throws {
+        let profiles = [profile("A", order: 0), profile("B", order: 1), profile("C", order: 2), profile("D", order: 3)]
+        let originalIDs = profiles.map(\.id)
+        let moved = try XCTUnwrap(DeckLogic.manualReordering(profiles, moving: originalIDs[0], before: nil, visibleIDs: originalIDs))
+        let movedIDs = DeckLogic.manuallyOrdered(moved).map(\.id)
+        XCTAssertEqual(movedIDs, Array(originalIDs.dropFirst()) + [originalIDs[0]])
+        let restored = try XCTUnwrap(DeckLogic.manualReordering(moved, moving: originalIDs[0], before: originalIDs[1], visibleIDs: movedIDs))
+        XCTAssertEqual(DeckLogic.manuallyOrdered(restored), profiles)
+    }
+
     func testPortableExportExcludesPathsIdentityAndRuntime() throws {
         var state=PersistedDeck(); var p=profile("Demo"); p.observedAccount="secret@example.test"; state.profiles=[p]
         state.world.sourceHome="/private/source"; state.handoffs=[Handoff(objective:"PRIVATE BRIEF")]

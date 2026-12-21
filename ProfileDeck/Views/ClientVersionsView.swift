@@ -5,6 +5,7 @@ struct ClientVersionsView: View {
     var model: AppModel
     var createProfile: (ClientBuild) -> Void
     @State private var selection: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var importing = false
     @State private var editing: ClientBuild?
     @State private var busy = false
@@ -50,25 +51,46 @@ struct ClientVersionsView: View {
     private func versionCard(_ build: ClientBuild) -> some View {
         let linked = profiles(for: build)
         return GroupBox {
-            DisclosureGroup(isExpanded: Binding(get: { selection == build.id }, set: { expanded in selection = expanded ? build.id : nil })) {
-                versionDetail(build, linked: linked)
-                    .padding(.leading, 4)
-                    .padding(.top, 14)
-            } label: {
-                HStack(alignment: .center, spacing: 12) {
-                    Image(systemName: "macwindow")
-                        .font(.system(size: 26, weight: .regular)).foregroundStyle(.secondary)
-                        .frame(width: 36, height: 36).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(build.label).font(.headline).lineLimit(1)
-                        let codex = build.codexVersion.replacingOccurrences(of: "codex-cli ", with: "")
-                        Text("\(build.customName == nil ? "" : build.version + " · ")Codex \(codex) · \(linked.count) \(linked.count == 1 ? "profile" : "profiles")")
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: 0) {
+                let expanded = selection == build.id
+                Button {
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) {
+                        selection = expanded ? nil : build.id
                     }
-                    Spacer(minLength: 8)
-                    Label(build.qualification.rawValue, systemImage: build.qualification.symbol)
-                        .font(.caption).foregroundStyle(qualificationColor(build.qualification)).lineLimit(1)
-                }.padding(.vertical, 7)
+                } label: {
+                    HStack(alignment: .center, spacing: 12) {
+                        Image(systemName: "macwindow")
+                            .font(.system(size: 26, weight: .regular)).foregroundStyle(.secondary)
+                            .frame(width: 36, height: 36).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(build.label).font(.headline).lineLimit(1)
+                            let codex = build.codexVersion.replacingOccurrences(of: "codex-cli ", with: "")
+                            Text("\(build.customName == nil ? "" : build.version + " · ")Codex \(codex) · \(linked.count) \(linked.count == 1 ? "profile" : "profiles")")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Label(build.qualification.rawValue, systemImage: build.qualification.symbol)
+                            .font(.caption).foregroundStyle(qualificationColor(build.qualification)).lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(expanded ? 180 : 0))
+                            .frame(width: 24, height: 24)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(build.label), \(linked.count) \(linked.count == 1 ? "profile" : "profiles"), \(build.qualification.rawValue)")
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                .accessibilityHint(expanded ? "Hide version details" : "Show version details")
+                if expanded {
+                    versionDetail(build, linked: linked)
+                        .padding(.top, 14)
+                        .transition(.opacity)
+                }
             }.padding(5)
         }
     }

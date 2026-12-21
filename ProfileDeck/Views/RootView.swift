@@ -5,6 +5,7 @@ struct RootView: View {
     @State private var selectedProfileID: UUID?
     @State private var navigatingWithKeyboard = false
     @FocusState private var listFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private struct CreationRequest: Identifiable { let id = UUID(); let versionID: String? }
     @State private var creationRequest: CreationRequest?
     @State private var editingProfile: Profile?
@@ -12,8 +13,7 @@ struct RootView: View {
     @State private var quittingProfile: Profile?
 
     private var profiles: [Profile] {
-        DeckLogic.sorted(model.deck.profiles, query: "", order: .manual,
-                         showHidden: true, tasks: [], usage: [])
+        DeckLogic.manuallyOrdered(model.deck.profiles)
     }
 
     var body: some View {
@@ -101,7 +101,9 @@ struct RootView: View {
                         return .handled
                     }
                     .onChange(of: selectedProfileID) { _, id in
-                        if let id { scroll.scrollTo(id) }
+                        // Pointer selection must not scroll the card while a drag
+                        // system is moving its placeholder or returning it.
+                        if navigatingWithKeyboard, let id { scroll.scrollTo(id) }
                     }
             }
         } else if model.isLoading || !model.registryLoaded {
@@ -115,41 +117,17 @@ struct RootView: View {
         }
     }
 
-    @ViewBuilder private var profileList: some View {
-        ScrollView {
-            if #available(macOS 27, *) {
-                LazyVStack(spacing: 10) { profileRows.reorderable() }
-                    .reorderContainer(for: Profile.self) { difference in
-                        guard let id = difference.sources.first else { return }
-                        switch difference.destination.position {
-                        case .before(let next): reorder(id, before: next)
-                        case .end: reorder(id, before: nil)
-                        }
-                    }
-                    .padding(16)
-            } else {
-                LazyVStack(spacing: 10) {
-                    ForEach(profiles) { profile in
-                        profileCard(profile)
-                            .dropDestination(for: String.self) { values, _ in
-                                guard let text = values.first, let source = UUID(uuidString: text), source != profile.id,
-                                      profiles.contains(where: { $0.id == source }) else { return false }
-                                reorder(source, before: profile.id); return true
-                            }
-                    }
-                }.padding(16)
+    private var profileList: some View {
+        let ordered = profiles
+        let records = Dictionary(uniqueKeysWithValues: ordered.map { ($0.id, $0) })
+        return ProfileReorderStack(ids: ordered.map(\.id), move: { id, before in
+            reorder(id, before: before, animate: false)
+        }) { id in
+            if let profile = records[id] {
+                profileRow(profile)
+                    .modifier(ProfileRowHighlight(keyboardFocused: listFocused && navigatingWithKeyboard && selectedProfileID == profile.id))
             }
         }
-    }
-
-    private var profileRows: some DynamicViewContent {
-        ForEach(profiles) { profile in profileCard(profile) }
-    }
-
-    private func profileCard(_ profile: Profile) -> some View {
-        profileRow(profile)
-            .id(profile.id)
-            .modifier(ProfileRowHighlight(keyboardFocused: listFocused && navigatingWithKeyboard && selectedProfileID == profile.id))
     }
 
     private func profileRow(_ profile: Profile) -> some View {
@@ -163,7 +141,6 @@ struct RootView: View {
         return GroupBox {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 10) {
-                    dragHandle(for: profile)
                     ManagerProfileAvatar(profile: profile)
                     VStack(alignment: .leading, spacing: 5) {
                         Text(profile.name).font(.headline).lineLimit(1)
@@ -202,22 +179,24 @@ struct RootView: View {
                 }
                 if hasDetailedUsage {
                     ManagerUsageView(profile: profile, snapshot: snapshot)
-                        .padding(.leading, 56)
+                        .padding(.leading, 46)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(5)
         }
         .contentShape(Rectangle())
-        .gesture(TapGesture(count: 2).onEnded {
+        .onTapGesture(count: 2) {
             if !transitioning { activate(profile) }
-        })
-        .simultaneousGesture(TapGesture().onEnded {
+        }
+        .onTapGesture {
             navigatingWithKeyboard = false
             selectedProfileID = profile.id
             listFocused = true
-        })
-        .accessibilityHint(transitioning ? "" : "Double-click to open this profile")
+        }
+        .accessibilityHint(transitioning ? "" : "Drag to change order. Double-click to open this profile.")
+        .accessibilityAction(named: Text("Move Up")) { moveProfile(profile, by: -1) }
+        .accessibilityAction(named: Text("Move Down")) { moveProfile(profile, by: 1) }
         .accessibilityAction(named: Text(actionTitle)) {
             if !transitioning {
                 if pendingRestart { model.restartWithSelectedVersion(profile) } else { activate(profile) }
@@ -233,17 +212,14 @@ struct RootView: View {
                 Button("Quit Profile…") { quittingProfile = profile }
             }
             Divider()
+            Button("Move Up", systemImage: "arrow.up") { moveProfile(profile, by: -1) }
+                .disabled(profiles.first?.id == profile.id)
+            Button("Move Down", systemImage: "arrow.down") { moveProfile(profile, by: 1) }
+                .disabled(profiles.last?.id == profile.id)
+            Divider()
             Button("Remove Registration…", role: .destructive) { removingProfile = profile }
                 .disabled(transitioning)
         }
-    }
-
-    @ViewBuilder private func dragHandle(for profile: Profile) -> some View {
-        let handle = Image(systemName: "line.3.horizontal")
-            .font(.caption).foregroundStyle(.tertiary)
-            .help("Drag to reorder").accessibilityHidden(true)
-        if #available(macOS 27, *) { handle }
-        else { handle.draggable(profile.id.uuidString) }
     }
 
     private func selectAdjacent(_ offset: Int) -> KeyPress.Result {
@@ -263,17 +239,24 @@ struct RootView: View {
         model.activateProfile(profile)
     }
 
-    private func reorder(_ source: IndexSet, _ destination: Int) {
+    private func moveProfile(_ profile: Profile, by offset: Int) {
         let ids = profiles.map(\.id)
-        guard source.count == 1, let index = source.first, ids.indices.contains(index),
-              (0...ids.count).contains(destination), destination != index, destination != index + 1 else { return }
-        reorder(ids[index], before: destination < ids.count ? ids[destination] : nil)
+        guard let index = ids.firstIndex(of: profile.id), ids.indices.contains(index + offset) else { return }
+        let destination = offset < 0 ? index + offset : index + offset + 1
+        reorder(profile.id, before: destination < ids.count ? ids[destination] : nil, animate: true)
     }
 
-    private func reorder(_ id: UUID, before next: UUID?) {
-        guard id != next else { return }
+    private func reorder(_ id: UUID, before next: UUID?, animate: Bool) {
+        let ids = profiles.map(\.id)
+        guard id != next, ids.contains(id), next.map({ ids.contains($0) }) ?? true else { return }
         model.order = .manual
-        model.reorderManually(moving: id, before: next, visibleIDs: profiles.map(\.id))
+        if animate && !reduceMotion {
+            withAnimation(.smooth(duration: 0.25)) {
+                model.reorderManually(moving: id, before: next, visibleIDs: ids)
+            }
+        } else {
+            model.reorderManually(moving: id, before: next, visibleIDs: ids)
+        }
     }
 
     @ViewBuilder private func processStatus(_ state: ProcessState?) -> some View {

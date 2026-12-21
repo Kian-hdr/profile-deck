@@ -983,6 +983,7 @@ import OSLog
             errorMessage = "That profile order changed before the drag completed. Refresh the list and try again."
             return
         }
+        guard reordered != deck.profiles else { return }
         deck.profiles = reordered
         persist()
     }
