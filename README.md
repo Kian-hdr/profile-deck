@@ -95,7 +95,7 @@ The official recent-release feed is `https://persistent.oaistatic.com/codex-app-
 
 ### Local MCP management
 
-In **Settings → MCP connection**, choose the registered agent profile and copy JSON or Codex TOML. Paste the configuration into a trusted local agent’s MCP settings on the same Mac and reconnect that agent. The connection uses the bundled stdio bridge and binds the caller to the selected profile.
+In **Settings → MCP connection**, choose **Copy JSON** for a ready-to-paste configuration, or **View Configuration** to preview and copy JSON or Codex TOML. The bundled stdio bridge automatically uses the canonical enabled profile, falling back to the oldest enabled registration. Merge the configuration into a trusted local agent’s MCP settings on the same Mac and reconnect that agent.
 
 The signed local MCP bridge exposes the same profile and version operations used by the manager. It validates the originating registered profile and returns structured results. Use `tools/list` on a fresh connection for the current schema.
 

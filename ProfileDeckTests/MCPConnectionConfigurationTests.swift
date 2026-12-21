@@ -8,6 +8,25 @@ final class MCPConnectionConfigurationTests: XCTestCase {
         registryPath: "/Users/example/Library/Application Support/Profile Deck/deck.sqlite"
     )
 
+    func testDefaultConnectionPrefersCanonicalSourceRegardlessOfOrder() {
+        let primary = Profile(name: "Primary", homePath: "/fixture/primary", dataPath: "/fixture/data-primary")
+        let secondary = Profile(name: "Secondary", homePath: "/fixture/secondary", dataPath: "/fixture/data-secondary")
+        XCTAssertEqual(MCPConnectionConfiguration.defaultProfile(in: [secondary, primary], sourceHome: primary.homePath)?.id, primary.id)
+        XCTAssertEqual(MCPConnectionConfiguration.defaultProfile(in: [primary, secondary], sourceHome: primary.homePath)?.id, primary.id)
+    }
+
+    func testDefaultConnectionExcludesDisabledAndUsesStableFallback() {
+        var primary = Profile(name: "Primary", homePath: "/fixture/primary", dataPath: "/fixture/data-primary")
+        primary.localThreadLinksEnabled = false
+        var first = Profile(name: "First", homePath: "/fixture/first", dataPath: "/fixture/data-first")
+        var recent = Profile(name: "Recent", homePath: "/fixture/recent", dataPath: "/fixture/data-recent")
+        first.createdAt = Date(timeIntervalSince1970: 10)
+        recent.createdAt = Date(timeIntervalSince1970: 20)
+        XCTAssertEqual(MCPConnectionConfiguration.defaultProfile(in: [primary, recent, first], sourceHome: primary.homePath)?.id, first.id)
+        XCTAssertEqual(MCPConnectionConfiguration.defaultProfile(in: [first, recent, primary], sourceHome: primary.homePath)?.id, first.id)
+        XCTAssertNil(MCPConnectionConfiguration.defaultProfile(in: [primary], sourceHome: primary.homePath))
+    }
+
     func testJSONMatchesStandardStdioConfiguration() throws {
         let json = try XCTUnwrap(connection.text(format: .json))
         let document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])

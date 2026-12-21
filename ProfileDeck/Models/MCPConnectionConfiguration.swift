@@ -10,6 +10,15 @@ struct MCPConnectionConfiguration {
         var id: Self { self }
     }
 
+    /// Choose the canonical shared profile. If unavailable, use the oldest
+    /// enabled registration so changing card order never changes the connection.
+    static func defaultProfile(in profiles: [Profile], sourceHome: String) -> Profile? {
+        let enabled = profiles.filter { $0.localThreadLinksEnabled != false }
+        let canonicalSource = URL(fileURLWithPath: sourceHome).standardizedFileURL.resolvingSymlinksInPath().path
+        return enabled.first { $0.canonicalHome == canonicalSource }
+            ?? enabled.min { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
+    }
+
     let executablePath: String
     let profileHome: String
     let registryPath: String
