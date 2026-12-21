@@ -100,7 +100,7 @@ struct MenuContentView: View {
                     let snapshot = model.deck.usage.first { $0.profileID == profile.id }
                     MenuProfileRow(profile: profile, status: usage.summary, detail: usage.detail,
                                    showsUsage: profile.hasMenuUsagePreview(for: snapshot),
-                                   spend: snapshot?.apiSpend, apiFresh: snapshot?.error == nil, meters: windows(profile), fresh: snapshot?.isFresh(at: context.date) ?? false,
+                                   spend: snapshot?.apiSpend?.independentCostsSource == true ? snapshot?.apiSpend : nil, apiFresh: snapshot?.error == nil, meters: windows(profile), fresh: snapshot?.isFresh(at: context.date) ?? false,
                                    resetCreditStatus: resetCreditStatus(profile, now: context.date),
                                    instanceState: model.processState(for: profile.id) ?? .unknown,
                                    selected: selectedID == profile.id, height: rowHeight(profile)) { activate(profile) }
@@ -156,16 +156,12 @@ struct MenuContentView: View {
         let unread = model.deck.tasks.contains { $0.profileID == profile.id && $0.unread } ? "Unread update · " : ""
         guard profile.hasMenuUsagePreview(for: snapshot) else { return ("", "") }
         if let spend = snapshot?.apiSpend {
-            let today = spend.currentDayAvailable ? amount(spend.todayUSD, currency: spend.currency) : "Pending"
-            let dashboardMonth = spend.dashboardMonth(at: now)
-            let month = amount(dashboardMonth?.monthSpendUSD ?? spend.monthUSD, currency: spend.currency)
-            let partial = snapshot?.error != nil || spend.warning != nil ? "Partial · " : ""
-            var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(secondsFromGMT: 0)!
-            let dayLabel = utc.isDate(spend.fetchedAt, inSameDayAs: now) ? "today" : utcDate(spend.fetchedAt, format: "MMM d")
-            let monthDate = dashboardMonth?.observedAt ?? spend.fetchedAt
-            let monthLabel = utc.isDate(monthDate, equalTo: now, toGranularity: .month) ? "month" : utcDate(monthDate, format: "MMM yyyy")
-            return ("\(today) \(dayLabel) · \(month) \(monthLabel)",
-                    unread + partial + "Org spend · UTC · " + age(monthDate, now: now))
+            guard spend.independentCostsSource == true else { return ("API spending unavailable", unread + "Connect OpenAI billing in Edit") }
+            let today = amount(spend.currentToday(at: now), currency: spend.currency)
+            let month = amount(spend.currentMonth(at: now), currency: spend.currency)
+            let observation = spend.currentMonthObservation(at: now)
+            return ("\(today) today · \(month) month",
+                    unread + (observation.map { (spend.providerConnectionConfirmed == true ? "Org spend · UTC · " : "Billing dashboard · ") + age($0, now: now) } ?? "No current OpenAI costs reading"))
         }
         if (snapshot?.observedAuthMode ?? profile.verifiedAuthMode ?? profile.authMode) == .apiKey {
             return ("API spending unavailable", unread + (snapshot?.error ?? "Waiting for account usage"))
@@ -319,9 +315,9 @@ private struct MenuProfileRow: View {
             if spend.showsCreditBalance {
                 values.append("Credit balance: " + (spend.recordedCreditSummary ?? "Unavailable"))
             }
-            if let percent = spend.budgetUsedPercent {
+            if let percent = spend.currentBudgetUsedPercent(at: Date()) {
                 values.append("\(spend.budgetLabel): \(Int(percent.rounded())) percent used")
-                if let dollars = spend.budgetDollarSummary { values.append(dollars) }
+                if let dollars = spend.currentBudgetSummary(at: Date()) { values.append(dollars) }
             } else if !spend.showsCreditBalance || spend.budgetKind == "monthly" {
                 values.append(spend.budgetUnavailableReason)
             }

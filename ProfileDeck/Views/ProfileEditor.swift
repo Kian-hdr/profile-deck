@@ -15,6 +15,8 @@ struct ProfileEditor: View {
     @State private var initialVersionText = "Latest"
     @State private var busy = false
     @State private var error: String?
+    @State private var billingKey = ""
+    @State private var billingError: String?
     @FocusState private var nameFocused: Bool
 
     var body: some View {
@@ -44,6 +46,12 @@ struct ProfileEditor: View {
                     Toggle("Connect automatically", isOn: $automaticSharing)
                         .help("Connect shared skills and eligible integrations to this profile.")
                         .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let profile = billingProfile {
+                    GridRow(alignment: .top) {
+                        Text("OpenAI billing").padding(.top, 4)
+                        billingControls(for: profile)
+                    }
                 }
                 if existing == nil {
                     GridRow {
@@ -83,6 +91,7 @@ struct ProfileEditor: View {
         .disabled(busy)
         .interactiveDismissDisabled(busy)
         .task { await model.refreshVersionSuggestions() }
+        .onDisappear { billingKey = "" }
         .onAppear {
             let initial = existing.map { model.selectedVersionText(for: $0) } ?? model.clientBuilds.first(where: { $0.id == preferredVersionID })?.version ?? "Latest"
             versionText = initial; initialVersionText = model.resolveVersionChoice(initial) ?? initial
@@ -97,6 +106,79 @@ struct ProfileEditor: View {
             nameFocused = true
         }
 
+    }
+
+    private var billingProfile: Profile? {
+        guard let id = existing?.id,
+              let profile = model.deck.profiles.first(where: { $0.id == id }),
+              profile.authMode == .apiKey || profile.verifiedAuthMode == .apiKey || model.hasOpenAIBilling(profileID: id) else {
+            return nil
+        }
+        return profile
+    }
+
+    private func billingControls(for profile: Profile) -> some View {
+        let connected = model.hasOpenAIBilling(profileID: profile.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            if connected {
+                HStack {
+                    Label("Connected", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Spacer(minLength: 4)
+                    Button("Disconnect", role: .destructive) { disconnectBilling(profile.id) }
+                        .controlSize(.small)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    SecureField("Admin key", text: $billingKey)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("OpenAI organization admin key")
+                    Button("Connect") { connectBilling(profile.id) }
+                        .disabled(billingKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            Text("Read organization costs without changing Codex sign-in.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let billingError {
+                Text(billingError)
+                    .font(.caption).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func connectBilling(_ profileID: UUID) {
+        guard !busy else { return }
+        let key = billingKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        billingKey = ""
+        billingError = nil
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await model.connectOpenAIBilling(profileID: profileID, key: key)
+            } catch {
+                // Do not display transport diagnostics alongside a secret-entry field.
+                billingError = "Could not connect. Verify the organization admin key and try again."
+            }
+        }
+    }
+
+    private func disconnectBilling(_ profileID: UUID) {
+        guard !busy else { return }
+        billingError = nil
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await model.disconnectOpenAIBilling(profileID: profileID)
+            } catch {
+                billingError = "Could not disconnect billing. Try again."
+            }
+        }
     }
 
     private var colorPicker: some View {

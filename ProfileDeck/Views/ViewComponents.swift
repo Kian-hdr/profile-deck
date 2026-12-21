@@ -239,15 +239,15 @@ struct APIUsageMeter: View {
                 Text(spend.recordedCreditSummary ?? "Unavailable")
                     .font(.caption.weight(.medium)).monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
-                    .help("Last recorded balance from the OpenAI Platform dashboard.")
+                    .help("A credit wallet requires a separate, verified OpenAI billing observation.")
             }
-            if let percent = spend.budgetUsedPercent {
+            if let percent = spend.currentBudgetUsedPercent(at: Date()) {
                 HStack {
                     Text(spend.budgetLabel).lineLimit(1)
                     Spacer()
                     Text("\(Int(percent.rounded()))% used").monospacedDigit().fixedSize()
                 }.font(.caption2).foregroundStyle(.secondary)
-                if let dollars = spend.budgetDollarSummary {
+                if let dollars = spend.currentBudgetSummary(at: Date()) {
                     Text(dollars).font(.caption.weight(.medium)).monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                 }

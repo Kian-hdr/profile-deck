@@ -76,7 +76,13 @@ nonisolated enum DeckLogic {
         guard let reset = window.resetsAt else { return "Reset unavailable" }
         let seconds = reset.timeIntervalSince(now)
         if seconds <= 0 { return "Reset awaiting confirmation" }
-        let minutes = Int(ceil(seconds / 60)); return minutes >= 60 ? "Resets in \(minutes / 60)h \(minutes % 60)m" : "Resets in \(minutes)m"
+        let minutes = Int(ceil(seconds / 60))
+        let days = minutes / 1440
+        let hours = (minutes % 1440) / 60
+        let remainingMinutes = minutes % 60
+        if days > 0 { return hours > 0 ? "Resets in \(days)d \(hours)h" : "Resets in \(days)d" }
+        if hours > 0 { return remainingMinutes > 0 ? "Resets in \(hours)h \(remainingMinutes)m" : "Resets in \(hours)h" }
+        return "Resets in \(remainingMinutes)m"
     }
     static func notificationKeys(snapshot: UsageSnapshot, settings: DeckSettings, now: Date = Date()) -> [(String, Int)] {
         guard snapshot.isFresh(at: now), let account = snapshot.accountID else { return [] }

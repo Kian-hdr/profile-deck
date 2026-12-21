@@ -3,14 +3,14 @@ import Foundation
 /// Geometry captured at the beginning of a drag. Cards retain their original
 /// identities and layout slots until the pointer is released; only their visual
 /// offsets change while the order is being previewed.
-struct ProfileReorderLayout: Equatable {
-    let ids: [UUID]
-    let source: UUID
-    let frames: [UUID: CGRect]
+struct CardReorderLayout<ID: Hashable>: Equatable {
+    let ids: [ID]
+    let source: ID
+    let frames: [ID: CGRect]
     let spacing: CGFloat
 
     var sourceIndex: Int? { ids.firstIndex(of: source) }
-    var remaining: [UUID] { ids.filter { $0 != source } }
+    var remaining: [ID] { ids.filter { $0 != source } }
 
     func destination(translation: CGFloat) -> Int? {
         guard let sourceFrame = frames[source], sourceIndex != nil,
@@ -19,11 +19,11 @@ struct ProfileReorderLayout: Equatable {
         return remaining.firstIndex { id in frames[id].map { center < $0.midY } ?? false } ?? remaining.count
     }
 
-    func beforeID(at destination: Int) -> UUID? {
+    func beforeID(at destination: Int) -> ID? {
         remaining.indices.contains(destination) ? remaining[destination] : nil
     }
 
-    func offset(for id: UUID, destination: Int) -> CGFloat {
+    func offset(for id: ID, destination: Int) -> CGFloat {
         guard let sourceIndex, let position = ids.firstIndex(of: id), let sourceFrame = frames[source], id != source else { return 0 }
         let distance = sourceFrame.height + spacing
         if sourceIndex < destination && position > sourceIndex && position <= destination { return -distance }

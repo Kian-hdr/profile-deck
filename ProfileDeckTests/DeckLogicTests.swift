@@ -26,6 +26,21 @@ final class DeckLogicTests: XCTestCase {
         let reordered = try? XCTUnwrap(DeckLogic.manualReordering([a, b, c, d], moving: c.id, before: a.id, visibleIDs: [a.id, c.id]))
         XCTAssertEqual(DeckLogic.manuallyOrdered(reordered ?? []).map(\.id), [c, b, a, d].map(\.id))
     }
+    func testResetCountdownGroupsDaysHoursAndMinutes() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        func describe(_ seconds: TimeInterval) -> String {
+            let window = UsageWindow(id: "weekly", usedPercent: 20, durationMinutes: 10080,
+                                     resetsAt: now.addingTimeInterval(seconds))
+            return DeckLogic.resetDescription(window, now: now)
+        }
+        XCTAssertEqual(describe(3 * 86_400 + 4 * 3600), "Resets in 3d 4h")
+        XCTAssertEqual(describe(86_400), "Resets in 1d")
+        XCTAssertEqual(describe(3600 + 25 * 60), "Resets in 1h 25m")
+        XCTAssertEqual(describe(3600), "Resets in 1h")
+        XCTAssertEqual(describe(33), "Resets in 1m")
+        XCTAssertEqual(describe(0), "Reset awaiting confirmation")
+    }
+
     func testExpiredResetNeverMeansZeroUsage() {
         let now=Date(); let w=UsageWindow(id:"x",usedPercent:97,durationMinutes:300,resetsAt:now.addingTimeInterval(-1))
         XCTAssertEqual(w.label,"5-hour"); XCTAssertEqual(w.remaining,3)
@@ -45,7 +60,7 @@ final class DeckLogicTests: XCTestCase {
         let frames = [a: CGRect(x: 0, y: 0, width: 300, height: 60),
                       b: CGRect(x: 0, y: 70, width: 300, height: 100),
                       c: CGRect(x: 0, y: 180, width: 300, height: 72)]
-        let layout = ProfileReorderLayout(ids: [a, b, c], source: b, frames: frames, spacing: 10)
+        let layout = CardReorderLayout(ids: [a, b, c], source: b, frames: frames, spacing: 10)
         XCTAssertEqual(layout.destination(translation: 0), 1)
         XCTAssertEqual(layout.destination(translation: -120), 0)
         XCTAssertEqual(layout.offset(for: a, destination: 0), 110)

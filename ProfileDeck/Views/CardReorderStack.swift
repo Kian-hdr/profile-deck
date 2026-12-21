@@ -3,19 +3,19 @@ import SwiftUI
 /// Owns transient drag state locally so mouse movement does not invalidate the
 /// manager's toolbar, tabs, editor, and account actions. Geometry updates are
 /// cached without publishing redraws.
-struct ProfileReorderStack<Content: View>: View {
-    let ids: [UUID]
-    var move: (UUID, UUID?) -> Void
-    @ViewBuilder var content: (UUID) -> Content
+struct CardReorderStack<ID: Hashable, Content: View>: View {
+    let ids: [ID]
+    var move: (ID, ID?) -> Void
+    @ViewBuilder var content: (ID) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var geometry = FrameCache()
-    @State private var dragLayout: ProfileReorderLayout?
+    @State private var dragLayout: CardReorderLayout<ID>?
     @State private var dragDestination = 0
     @State private var dragOffset: CGFloat = 0
-    @State private var returningProfileID: UUID?
+    @State private var returningCardID: ID?
     @State private var cancelled = false
     @GestureState private var dragInProgress = false
-    private let coordinateSpace = "profile-reorder"
+    private let coordinateSpace = "card-reorder"
     private let cardSpacing: CGFloat = 10
 
     var body: some View {
@@ -35,7 +35,7 @@ struct ProfileReorderStack<Content: View>: View {
                     } action: { frame in
                         geometry.frames[id] = frame
                     }
-                    .zIndex(dragLayout?.source == id || returningProfileID == id ? 1 : 0)
+                    .zIndex(dragLayout?.source == id || returningCardID == id ? 1 : 0)
                 }
             }
             .coordinateSpace(name: coordinateSpace)
@@ -62,22 +62,22 @@ struct ProfileReorderStack<Content: View>: View {
         .onDisappear { finishDrag(commit: false) }
     }
 
-    private func visualOffset(for id: UUID) -> CGFloat {
+    private func visualOffset(for id: ID) -> CGFloat {
         guard let layout = dragLayout else { return 0 }
         return layout.source == id ? dragOffset : layout.offset(for: id, destination: dragDestination)
     }
 
-    private func reorderGesture(for id: UUID) -> some Gesture {
+    private func reorderGesture(for id: ID) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .named(coordinateSpace))
             .updating($dragInProgress) { _, active, _ in active = true }
             .onChanged { value in
                 guard !cancelled else { return }
                 if dragLayout == nil {
-                    let layout = ProfileReorderLayout(ids: ids, source: id, frames: geometry.frames, spacing: cardSpacing)
+                    let layout = CardReorderLayout(ids: ids, source: id, frames: geometry.frames, spacing: cardSpacing)
                     guard let index = layout.sourceIndex, layout.destination(translation: 0) != nil else { return }
                     dragLayout = layout
                     dragDestination = index
-                    returningProfileID = nil
+                    returningCardID = nil
                 }
                 guard let layout = dragLayout, layout.source == id else { return }
                 // The dragged card moves directly. Its neighbors spring only
@@ -101,18 +101,18 @@ struct ProfileReorderStack<Content: View>: View {
         let destination = dragDestination
         let source = layout.source
         let shouldCommit = commit && layout.ids == ids && layout.sourceIndex != destination
-        returningProfileID = source
+        returningCardID = source
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.28), completionCriteria: .logicallyComplete) {
             if shouldCommit { move(source, layout.beforeID(at: destination)) }
             dragLayout = nil
             dragDestination = 0
             dragOffset = 0
         } completion: {
-            if returningProfileID == source { returningProfileID = nil }
+            if returningCardID == source { returningCardID = nil }
         }
     }
 
     @MainActor private final class FrameCache {
-        var frames: [UUID: CGRect] = [:]
+        var frames: [ID: CGRect] = [:]
     }
 }

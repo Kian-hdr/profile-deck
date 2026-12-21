@@ -13,8 +13,7 @@ struct NativeQuitPending: LocalizedError {
 
 actor NativeAdapter {
     private var opening: Set<UUID> = []
-    private let billing: PromptBalanceUsage
-    init(billingDatabaseURL: URL? = nil) { billing = PromptBalanceUsage(databaseURL: billingDatabaseURL) }
+    private let billing = OpenAIOrganizationBilling()
 
     func snapshot(profile: Profile) async -> RuntimeSnapshot { await inspect(profile: profile) }
 
@@ -292,13 +291,19 @@ actor NativeAdapter {
         guard result.exitCode == 0 else { throw DeckError.message("The provider could not save this API login. The key was not logged by Profile Deck.") }
     }
 
-    func usage(profile: Profile, billingMatchName: String? = nil, reservedBillingIDs: Set<String> = []) async -> UsageSnapshot {
-        // Explicit organization billing links do not require a native login or process.
-        // This reading supplies no new evidence about the native account identity.
-        if profile.hasLinkedAPIBilling, let sourceID = profile.billingSourceID {
-            var snapshot = UsageSnapshot(profileID: profile.id, source: "Organization costs via Prompt Balance")
-            snapshot.resolvedBillingSourceID = sourceID
-            do { snapshot.apiSpend = try await billing.read(sourceID: sourceID) }
+    func usage(profile: Profile) async -> UsageSnapshot {
+        // Organization cost reporting is explicitly configured per profile and
+        // can refresh even when the native client is closed. It cannot verify a
+        // Codex login, and no external billing cache or name matching is used.
+        if (profile.verifiedAuthMode ?? profile.authMode) == .apiKey {
+            var snapshot = UsageSnapshot(profileID: profile.id, source: "OpenAI organization Costs API")
+            do {
+                snapshot.apiSpend = try await billing.read(profileID: profile.id, sourceName: profile.name)
+                snapshot.resolvedBillingSourceID = snapshot.apiSpend?.sourceID
+                if snapshot.apiSpend?.providerConnectionConfirmed == false {
+                    snapshot.source = "OpenAI organization billing dashboard observation"
+                }
+            }
             catch { snapshot.error = error.localizedDescription }
             return snapshot
         }
@@ -317,20 +322,11 @@ actor NativeAdapter {
             case "apiKey":
                 snapshot.observedAuthMode = .apiKey
                 await rpc.close()
-                let sourceID: String?
-                if let saved = profile.billingSourceID {
-                    sourceID = saved
-                } else if let billingMatchName {
-                    sourceID = try await billing.sourceID(matching: billingMatchName, excluding: reservedBillingIDs)
-                } else {
-                    sourceID = nil
-                }
-                if let sourceID {
-                    snapshot.resolvedBillingSourceID = sourceID
-                    snapshot.apiSpend = try await billing.read(sourceID: sourceID)
-                    snapshot.source = "Organization costs via Prompt Balance"
-                } else {
-                    snapshot.error = "No uniquely matching API spending account is available for this profile."
+                snapshot.source = "OpenAI organization Costs API"
+                snapshot.apiSpend = try await billing.read(profileID: profile.id, sourceName: profile.name)
+                snapshot.resolvedBillingSourceID = snapshot.apiSpend?.sourceID
+                if snapshot.apiSpend?.providerConnectionConfirmed == false {
+                    snapshot.source = "OpenAI organization billing dashboard observation"
                 }
             default:
                 throw DeckError.message("Sign in through this profile's native window to read account usage.")

@@ -45,7 +45,6 @@ struct Profile: Identifiable, Codable, Hashable, Sendable {
     var localThreadBridgePath: String?
     var automaticSharing: Bool?
     var automaticallySharesResources: Bool { automaticSharing ?? true }
-    var hasLinkedAPIBilling: Bool { (verifiedAuthMode ?? authMode) == .apiKey && billingSourceID != nil }
     var showsMenuUsage: Bool { showMenuUsage ?? true }
     func menuWindows(from snapshot: UsageSnapshot?) -> [UsageWindow] {
         guard showsMenuUsage else { return [] }
@@ -144,7 +143,6 @@ struct UsageWindow: Identifiable, Codable, Sendable {
     var usedFraction: Double { usedPercent.isFinite ? min(1, max(0, usedPercent / 100)) : 0 }
     var remaining: Double { max(0, 100 - usedPercent) }
 }
-struct BillingSource: Identifiable, Sendable { var id: String; var name: String }
 struct DashboardBillingReading: Codable, Sendable {
     let sourceID: String
     let sourceName: String
@@ -175,17 +173,94 @@ struct APISpendSnapshot: Codable, Sendable {
     var budgetLabel: String { "Monthly budget" }
     var showsCreditBalance: Bool { budgetKind == "creditBalance" || dashboardBilling != nil }
 
-    var recordedCreditSummary: String? {
-        guard let reading = dashboardBilling else { return nil }
-        let credit = reading.creditUSD.formatted(.currency(code: currency))
+    /// Explicit connectivity evidence from the independent Costs API.
+    var providerConnectionConfirmed: Bool? = nil
+    // Legacy cached spend must never be displayed as independent provider evidence.
+    var independentCostsSource: Bool? = nil
+
+    private static let maximumCurrentReadingAge: TimeInterval = 15 * 60
+
+    static func isCurrentObservation(_ observed: Date, at date: Date) -> Bool {
+        let age = date.timeIntervalSince(observed)
+        return age >= 0 && age <= maximumCurrentReadingAge
+    }
+
+    private static func utcCalendar() -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar
+    }
+
+    func providerCostsFresh(at date: Date) -> Bool {
+        independentCostsSource == true && providerConnectionConfirmed == true && Self.isCurrentObservation(fetchedAt, at: date)
+    }
+
+    func currentToday(at date: Date) -> Double? {
+        guard providerCostsFresh(at: date), currentDayAvailable,
+              Self.utcCalendar().isDate(fetchedAt, inSameDayAs: date),
+              let costsThrough, costsThrough <= date,
+              Self.utcCalendar().isDate(costsThrough, inSameDayAs: date),
+              let todayUSD, todayUSD.isFinite else { return nil }
+        return todayUSD
+    }
+
+    private func currentProviderMonth(at date: Date) -> Double? {
+        let calendar = Self.utcCalendar()
+        guard providerCostsFresh(at: date), calendar.isDate(fetchedAt, equalTo: date, toGranularity: .month),
+              let costsThrough, costsThrough <= date,
+              calendar.isDate(costsThrough, equalTo: date, toGranularity: .month),
+              let monthUSD, monthUSD.isFinite else { return nil }
+        return monthUSD
+    }
+
+    var recordedCreditSummary: String? { recordedCreditSummary(at: Date()) }
+
+    func recordedCreditSummary(at date: Date) -> String? {
+        guard let reading = dashboardBilling, let amount = currentCredit(at: date) else { return nil }
+        let credit = amount.formatted(.currency(code: currency))
         return "\(credit) · Checked \(reading.observedAt.formatted(date: .abbreviated, time: .shortened))"
     }
 
+    /// A dashboard month reading has its own timestamp and is independent of
+    /// the Costs API. Never relabel cached snapshots as current month spend.
     func dashboardMonth(at date: Date) -> DashboardBillingReading? {
-        guard let reading = dashboardBilling, reading.observedAt > fetchedAt, reading.observedAt <= date else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        return calendar.isDate(reading.observedAt, equalTo: date, toGranularity: .month) ? reading : nil
+        guard independentCostsSource == true, let reading = dashboardBilling, reading.sourceID == sourceID,
+              reading.sourceName == sourceName, Self.isCurrentObservation(reading.observedAt, at: date),
+              Self.utcCalendar().isDate(reading.observedAt, equalTo: date, toGranularity: .month),
+              reading.monthSpendUSD.isFinite,
+              currentProviderMonth(at: date) == nil || reading.observedAt > fetchedAt else { return nil }
+        return reading
+    }
+
+    func currentMonth(at date: Date) -> Double? {
+        dashboardMonth(at: date)?.monthSpendUSD ?? currentProviderMonth(at: date)
+    }
+
+    func currentMonthObservation(at date: Date) -> Date? {
+        dashboardMonth(at: date)?.observedAt ?? (currentProviderMonth(at: date) == nil ? nil : fetchedAt)
+    }
+
+    /// Credit is a directly observed billing-wallet value, never inferred from
+    /// budget or costs. It has a separate refresh lifetime and source.
+    func currentCredit(at date: Date) -> Double? {
+        guard independentCostsSource == true, let reading = dashboardBilling, reading.sourceID == sourceID,
+              reading.sourceName == sourceName, Self.isCurrentObservation(reading.observedAt, at: date),
+              reading.creditUSD.isFinite else { return nil }
+        return reading.creditUSD
+    }
+
+    func currentCreditObservation(at date: Date) -> Date? {
+        currentCredit(at: date) == nil ? nil : dashboardBilling?.observedAt
+    }
+
+    func currentBudgetUsedPercent(at date: Date) -> Double? {
+        guard currentProviderMonth(at: date) != nil else { return nil }
+        return budgetUsedPercent
+    }
+
+    func currentBudgetSummary(at date: Date) -> String? {
+        guard currentProviderMonth(at: date) != nil else { return nil }
+        return budgetDollarSummary
     }
     var budgetDollarSummary: String? {
         guard budgetKind == "monthly", let used = budgetUsedUSD, used.isFinite, used >= 0,

@@ -25,6 +25,12 @@ import OSLog
     var sharing: [UUID:SharedInspection] = [:]
     var candidates: [Profile] = []
     var clientBuilds: [ClientBuild] = []
+    private(set) var openAIBillingProfiles: Set<UUID> = []
+    @ObservationIgnored private var billingConnectionOperations: Set<UUID> = []
+    @ObservationIgnored private var billingConnectionRevisions: [UUID: UInt64] = [:]
+    @ObservationIgnored private var clientVersionOrderTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingClientVersionOrder: [String]?
+    @ObservationIgnored private var clientVersionOrderRevision = 0
     var recentClientVersions: [String] = []
     var versionProbeResults: [UUID: String] = [:]
     @ObservationIgnored private var drainingVersionRequests = false
@@ -116,6 +122,20 @@ import OSLog
         var isNewInstallation = true
         do { if let saved = try await store.load() { deck = saved; isNewInstallation = false }; registryLoaded = true }
         catch { canSave = false; storageFailure = error.localizedDescription; report(error); return }
+        // Retire name-matched legacy billing cache and retain only snapshots
+        // from the new, explicitly connected per-profile OpenAI Costs reader.
+        for index in deck.profiles.indices { deck.profiles[index].billingSourceID = nil }
+        let billingIDs = deck.profiles.map(\.id)
+        openAIBillingProfiles = await Task.detached(priority: .utility) {
+            Set(billingIDs.filter { OpenAIOrganizationBilling.hasCredential(profileID: $0) })
+        }.value
+        deck.usage.removeAll { snapshot in
+            guard let spend = snapshot.apiSpend else { return false }
+            guard spend.sourceID == OpenAIOrganizationBilling.sourceID(profileID: snapshot.profileID), spend.independentCostsSource == true else { return true }
+            // An independent dashboard-only observation may still be valid
+            // while automatic Costs access has not been connected.
+            return !openAIBillingProfiles.contains(snapshot.profileID) && spend.providerConnectionConfirmed == true
+        }
         selectedProfileID = deck.profiles.first(where: { $0.id == deck.lastSelectedProfileID })?.id ?? deck.profiles.first?.id
         // The owner requested cross-instance links for existing registrations.
         // Running clients retain their current tools until they close normally.
@@ -231,20 +251,18 @@ import OSLog
             let processState = runtime[profile.id]?.state
             // Short-lived account readers never observe or resume native tasks.
             if usageChecks[profile.id].map({ $0.next <= Date() }) ?? true {
-                let billingName = automaticBillingName(for: profile)
-                let reservedIDs = Set(deck.profiles.compactMap(\.billingSourceID))
-                let value = await native.usage(profile: profile, billingMatchName: billingName, reservedBillingIDs: reservedIDs)
+                if billingConnectionOperations.contains(profile.id) { continue }
+                let billingRevision = billingConnectionRevisions[profile.id, default: 0]
+                let value = await native.usage(profile: profile)
                 guard !Task.isCancelled, !isPreparingToQuit else { return }
-                // A profile can be edited or unregistered while the read is suspended.
+                // A profile or its billing credential may change during an
+                // asynchronous read. Never publish an obsolete account result.
                 guard let profileIndex = deck.profiles.firstIndex(where: { $0.id == profile.id }),
                       deck.profiles[profileIndex].canonicalHome == profile.canonicalHome,
                       deck.profiles[profileIndex].canonicalData == profile.canonicalData,
                       deck.profiles[profileIndex].appPath == profile.appPath,
-                      deck.profiles[profileIndex].billingSourceID == profile.billingSourceID,
                       deck.profiles[profileIndex].authMode == profile.authMode,
-                      value.resolvedBillingSourceID == nil || profile.billingSourceID != nil ||
-                          (automaticBillingName(for: deck.profiles[profileIndex]) == billingName &&
-                           Set(deck.profiles.compactMap(\.billingSourceID)) == reservedIDs) else { continue }
+                      billingConnectionRevisions[profile.id, default: 0] == billingRevision else { continue }
                 let failures = value.error == nil ? 0 : min(4, (usageChecks[profile.id]?.failures ?? 0) + 1)
                 let retryDelay = min(900, 60 * pow(2, Double(failures)))
                 // Closed accounts can be read through the short-lived account helper.
@@ -277,10 +295,8 @@ import OSLog
         if let value = deck.usage.first(where: { $0.profileID == snapshot.profileID }),
            let index = snapshot.capabilities.firstIndex(where: { $0.id == "usage" }) {
             snapshot.capabilities[index] = Capability(id: "usage",
-                available: value.isFresh() || (value.apiSpend != nil && value.error == nil),
-                detail: value.error ?? (value.apiSpend != nil
-                    ? "Organization costs from the matching Prompt Balance account."
-                    : "Account quota read from OpenAI."))
+                available: value.isFresh() || value.apiSpend.map { $0.currentMonth(at: Date()) != nil || $0.currentCredit(at: Date()) != nil } == true,
+                detail: value.error ?? (value.apiSpend.map { $0.providerConnectionConfirmed == true ? "Organization costs from the independent OpenAI Costs API." : "Dated independent OpenAI billing dashboard observation." } ?? "Account quota read from OpenAI."))
         }
         guard runtime[snapshot.profileID]?.hasSameDisplayState(as: snapshot) != true else { return }
         runtime[snapshot.profileID] = snapshot
@@ -373,19 +389,45 @@ import OSLog
         usageChecks.removeAll()
         await refresh()
     }
-    private func automaticBillingName(for profile: Profile) -> String? {
-        guard profile.billingSourceID == nil, !deck.profiles.contains(where: {
-            $0.id != profile.id && $0.name.caseInsensitiveCompare(profile.name) == .orderedSame
-        }) else { return nil }
-        return profile.name
+    func hasOpenAIBilling(profileID: UUID) -> Bool {
+        openAIBillingProfiles.contains(profileID)
     }
 
-    private func invalidateAutomaticBilling(matching names: [String]) {
-        for profile in deck.profiles where profile.billingSourceID == nil &&
-            names.contains(where: { $0.caseInsensitiveCompare(profile.name) == .orderedSame }) {
-            deck.usage.removeAll { $0.profileID == profile.id && $0.apiSpend != nil }
-            usageChecks[profile.id] = nil
+    func connectOpenAIBilling(profileID: UUID, key: String) async throws {
+        try requireLiveOperation()
+        guard let profile = deck.profiles.first(where: { $0.id == profileID }),
+              profile.authMode == .apiKey || profile.verifiedAuthMode == .apiKey else {
+            throw DeckError.message("Connect OpenAI billing only for a registered API profile.")
         }
+        guard billingConnectionOperations.insert(profileID).inserted else { throw DeckError.message("A billing connection change is already running.") }
+        beginUpdateWork()
+        defer { billingConnectionOperations.remove(profileID); endUpdateWork() }
+        billingConnectionRevisions[profileID, default: 0] += 1
+        let spend = try await OpenAIOrganizationBilling.connect(profileID: profileID, sourceName: profile.name, key: key)
+        guard let active = deck.profiles.first(where: { $0.id == profileID }),
+              active.canonicalHome == profile.canonicalHome, active.canonicalData == profile.canonicalData,
+              active.authMode == profile.authMode else {
+            try OpenAIOrganizationBilling.removeCredential(profileID: profileID)
+            throw DeckError.message("The profile changed while billing was connecting. Connect it again.")
+        }
+        deck.usage.removeAll { $0.profileID == profileID }
+        openAIBillingProfiles.insert(profileID)
+        deck.usage.append(UsageSnapshot(profileID: profileID, observedAt: spend.fetchedAt, source: "OpenAI Costs API", observedAuthMode: .apiKey, apiSpend: spend, resolvedBillingSourceID: spend.sourceID))
+        usageChecks[profileID] = (Date().addingTimeInterval(300), 0)
+        persist()
+    }
+
+    func disconnectOpenAIBilling(profileID: UUID) async throws {
+        try requireLiveOperation()
+        guard billingConnectionOperations.insert(profileID).inserted else { throw DeckError.message("A billing connection change is already running.") }
+        beginUpdateWork()
+        defer { billingConnectionOperations.remove(profileID); endUpdateWork() }
+        billingConnectionRevisions[profileID, default: 0] += 1
+        try await Task.detached { try OpenAIOrganizationBilling.removeCredential(profileID: profileID) }.value
+        openAIBillingProfiles.remove(profileID)
+        deck.usage.removeAll { $0.profileID == profileID && $0.apiSpend != nil }
+        usageChecks[profileID] = nil
+        persist()
     }
 
     func refreshIntegrations() async {
@@ -776,8 +818,50 @@ import OSLog
     func refreshClientBuilds() async {
         guard !isDemo else { return }
         let library = clientVersionLibrary
-        do { clientBuilds = try await Task.detached { try library.list() }.value }
-        catch { report(error) }
+        do {
+            let loaded = try await Task.detached { try library.list() }.value
+            clientBuilds = pendingClientVersionOrder.map { ClientVersionLibrary.applyingOrder($0, to: loaded) } ?? loaded
+        } catch { report(error) }
+    }
+
+    /// Apply the final drop immediately in the view transaction, then serialize
+    /// the independent catalog order writes. A concurrent refresh may update
+    /// metadata but cannot undo the most recent local drag before it is saved.
+    func reorderClientVersions(moving id: String, before next: String?) {
+        var ids = clientBuilds.map(\.id)
+        guard id != next, let index = ids.firstIndex(of: id), next.map({ ids.contains($0) }) ?? true else { return }
+        ids.remove(at: index)
+        let destination = next.flatMap { ids.firstIndex(of: $0) } ?? ids.endIndex
+        ids.insert(id, at: destination)
+        guard ids != clientBuilds.map(\.id) else { return }
+        if !isDemo && !allowLiveOperation() { return }
+        clientBuilds = ClientVersionLibrary.applyingOrder(ids, to: clientBuilds)
+        if isDemo { return }
+        pendingClientVersionOrder = ids
+        clientVersionOrderRevision += 1
+        let currentRevision = clientVersionOrderRevision
+        let previous = clientVersionOrderTask
+        let library = clientVersionLibrary
+        let requested = ids
+        beginUpdateWork()
+        clientVersionOrderTask = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            defer { endUpdateWork() }
+            do {
+                let stored = try await Task.detached(priority: .utility) { try library.saveOrder(requested) }.value
+                guard currentRevision == clientVersionOrderRevision else { return }
+                pendingClientVersionOrder = nil
+                clientBuilds = stored
+                clientVersionOrderTask = nil
+            } catch {
+                guard currentRevision == clientVersionOrderRevision else { return }
+                pendingClientVersionOrder = nil
+                clientVersionOrderTask = nil
+                await refreshClientBuilds()
+                report(error)
+            }
+        }
     }
 
     func importClientBuild(_ url: URL) async throws -> ClientBuild {
@@ -854,7 +938,7 @@ import OSLog
         // Registration must finish independently of provider setup and quota reads.
         // Opening owns preparation and reports any failure against this saved profile.
         deck.profiles.append(profile)
-        invalidateAutomaticBilling(matching: [profile.name])
+
         selectedProfileID = profile.id
         section = .profiles
         search = ""
@@ -884,7 +968,7 @@ import OSLog
             profile.manualOrder = proposed.count; proposed.append(profile)
         }
         deck.profiles = proposed; deck.world = world
-        invalidateAutomaticBilling(matching: profiles.map(\.name))
+
         if deck.world.memoryOwnerID == nil { deck.world.memoryOwnerID = proposed.first(where: { $0.canonicalHome == URL(fileURLWithPath: world.sourceHome).resolvingSymlinksInPath().path })?.id }
         deck.onboardingComplete = true; selectedProfileID = proposed.first?.id; persist(); queueCapabilities()
         scheduleRuntimeRecheck()
@@ -896,6 +980,11 @@ import OSLog
             if let i = deck.profiles.firstIndex(where: { $0.id == profile.id }) {
                 let previous = deck.profiles[i]
                 var updated = profile
+                if (previous.canonicalHome != profile.canonicalHome || previous.canonicalData != profile.canonicalData || previous.authMode != profile.authMode), openAIBillingProfiles.contains(profile.id) {
+                    try OpenAIOrganizationBilling.removeCredential(profileID: profile.id)
+                    openAIBillingProfiles.remove(profile.id)
+                    billingConnectionRevisions[profile.id, default: 0] += 1
+                }
                 if previous.canonicalHome != profile.canonicalHome || previous.canonicalData != profile.canonicalData || previous.appPath != profile.appPath {
                     updated.observedAccount = nil; updated.verifiedAuthMode = nil; updated.identityCheckedAt = nil
                     // Organization association was reviewed for the old runtime only.
@@ -905,7 +994,7 @@ import OSLog
                 }
                 deck.profiles[i] = updated
                 if previous.name.caseInsensitiveCompare(updated.name) != .orderedSame {
-                    invalidateAutomaticBilling(matching: [previous.name, updated.name])
+
                 }
                 persist()
                 if previous.automaticallySharesResources != updated.automaticallySharesResources {
@@ -951,11 +1040,17 @@ import OSLog
         }
     }
     func remove(_ profile: Profile) {
-        guard !opening.contains(profile.id), capabilityProfileID != profile.id else { errorMessage = "Wait for this profile’s current operation to finish before removing it."; return }
+        guard !opening.contains(profile.id), capabilityProfileID != profile.id, !billingConnectionOperations.contains(profile.id) else { errorMessage = "Wait for this profile’s current operation to finish before removing it."; return }
         guard deck.world.memoryOwnerID != profile.id else { errorMessage = "This profile owns shared memory generation. Keep it registered until an explicit memory-owner handover is supported."; return }
         beginUpdateWork(); defer { endUpdateWork() }
+        if openAIBillingProfiles.contains(profile.id) {
+            do { try OpenAIOrganizationBilling.removeCredential(profileID: profile.id) }
+            catch { report(error); return }
+            openAIBillingProfiles.remove(profile.id)
+            billingConnectionRevisions[profile.id, default: 0] += 1
+        }
         deck.profiles.removeAll { $0.id == profile.id }; runtime[profile.id] = nil; sharing[profile.id] = nil
-        invalidateAutomaticBilling(matching: [profile.name])
+
         pendingNativeMenuBarIconIDs.remove(profile.id)
         deck.usage.removeAll { $0.profileID == profile.id }; deck.tasks.removeAll { $0.profileID == profile.id }
         deck.integrations.removeAll { $0.profileID == profile.id }; if selectedProfileID == profile.id { selectedProfileID = deck.profiles.first?.id }
@@ -1218,7 +1313,7 @@ import OSLog
         // Import creates registrations only. User explicitly prepares/opens each profile later.
         let imported = proposed.filter { candidate in !deck.profiles.contains(where: { $0.id == candidate.id }) }
         deck.profiles=proposed
-        invalidateAutomaticBilling(matching: imported.map(\.name))
+
         for entry in config.integrations where !deck.integrations.contains(where:{$0.id==entry.id && $0.profileID==nil}) { deck.integrations.append(IntegrationStatus(id:entry.id,name:entry.name,kind:entry.kind,version:entry.version,desiredEnabled:entry.enabled,detail:"Imported desired selection; setup and authorization not applied.")) }
         for p in imported { deck.transactions.append(ConfigurationTransaction(profileID:p.id,title:"Prepare imported profile",detail:"Shared sources must be prepared before first open.")) }
         persist()

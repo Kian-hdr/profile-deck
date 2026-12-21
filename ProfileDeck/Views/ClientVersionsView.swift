@@ -11,8 +11,6 @@ struct ClientVersionsView: View {
     @State private var busy = false
     @State private var error: String?
 
-    private var selectedBuild: ClientBuild? { model.clientBuilds.first { $0.id == selection } }
-
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -30,10 +28,12 @@ struct ClientVersionsView: View {
             if model.clientBuilds.isEmpty {
                 ContentUnavailableView("No installed versions", systemImage: "shippingbox", description: Text("Choose a version in Add or Edit Profile to download it."))
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(model.clientBuilds) { build in versionCard(build) }
-                    }.padding(16)
+                CardReorderStack(ids: model.clientBuilds.map(\.id), move: { id, before in
+                    model.reorderClientVersions(moving: id, before: before)
+                }) { id in
+                    if let build = model.clientBuilds.first(where: { $0.id == id }) {
+                        versionCard(build)
+                    }
                 }
             }
         }
@@ -88,15 +88,30 @@ struct ClientVersionsView: View {
                 .accessibilityHint(expanded ? "Hide version details" : "Show version details")
                 if expanded {
                     versionDetail(build, linked: linked)
-                        .padding(.top, 14)
+                        .padding(.leading, 48)
+                        .padding(.trailing, 4)
+                        .padding(.top, 16)
                         .transition(.opacity)
                 }
             }.padding(5)
         }
+        .accessibilityAction(named: Text("Move Up")) { moveBuild(build.id, offset: -1) }
+        .accessibilityAction(named: Text("Move Down")) { moveBuild(build.id, offset: 1) }
+    }
+
+    private func moveBuild(_ id: String, offset: Int) {
+        let ids = model.clientBuilds.map(\.id)
+        guard let index = ids.firstIndex(of: id) else { return }
+        let target = index + offset
+        guard ids.indices.contains(target) else { return }
+        let before = offset < 0 ? ids[target] : (ids.indices.contains(target + 1) ? ids[target + 1] : nil)
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.28)) {
+            model.reorderClientVersions(moving: id, before: before)
+        }
     }
 
     private func profiles(for build: ClientBuild) -> [Profile] {
-        model.deck.profiles.filter { profile in
+        DeckLogic.manuallyOrdered(model.deck.profiles).filter { profile in
             if profile.pendingClientVersion == build.id || profile.clientVersionID == build.id { return true }
             if profile.clientVersionID == nil {
                 let version = model.runtime[profile.id]?.appVersion ?? Bundle(path: profile.appPath)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
@@ -107,57 +122,50 @@ struct ClientVersionsView: View {
     }
 
     private func versionDetail(_ build: ClientBuild, linked: [Profile]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Profiles").font(.subheadline.weight(.semibold))
-                Spacer()
-                Menu {
-                    ForEach(model.deck.profiles) { profile in
-                        Button(profile.name) { run { try await model.selectVersion(for: profile.id, retainedID: build.id) } }
-                            .disabled(profile.clientVersionID == build.id && profile.pendingClientVersion == nil)
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Text("Profiles").font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 8)
+                    Menu {
+                        ForEach(DeckLogic.manuallyOrdered(model.deck.profiles)) { profile in
+                            Button(profile.name) { run { try await model.selectVersion(for: profile.id, retainedID: build.id) } }
+                                .disabled(profile.clientVersionID == build.id && profile.pendingClientVersion == nil)
+                        }
+                    } label: {
+                        Label("Assign to", systemImage: "person.crop.circle.badge.plus")
                     }
-                } label: { Label("Assign to", systemImage: "person.crop.circle.badge.plus") }
-                    .fixedSize().disabled(busy || model.isDemo)
-                Button { createProfile(build) } label: { Label("New Profile", systemImage: "plus") }
-                    .buttonStyle(.borderedProminent).disabled(busy || model.isDemo)
-            }
-            if linked.isEmpty { Text("No profiles assigned").font(.caption).foregroundStyle(.secondary) }
-            else {
-                VStack(spacing: 10) {
-                    ForEach(linked) { profile in
-                        HStack(spacing: 10) {
-                            ManagerProfileAvatar(profile: profile, size: 24)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(profile.name).font(.subheadline.weight(.medium))
-                                if profile.pendingClientVersion == build.id { Text("On next open").font(.caption).foregroundStyle(.secondary) }
-                                else { Text(model.runtime[profile.id]?.state.rawValue ?? "Unknown").font(.caption).foregroundStyle(model.runtime[profile.id]?.state == .open ? Color.green : .secondary) }
-                            }
-                            Spacer(minLength: 4)
-                            Button {
-                                if profile.pendingClientVersion == build.id { model.restartWithSelectedVersion(profile) } else { model.activateProfile(profile) }
-                            } label: {
-                                let action = profile.pendingClientVersion == build.id && model.runtime[profile.id]?.state == .open ? "Restart" : model.runtime[profile.id]?.state == .open ? "Switch To" : "Open"
-                                Label(action, systemImage: action == "Restart" ? "arrow.clockwise" : "arrow.up.right")
-                            }.buttonStyle(.bordered).controlSize(.regular)
-                                .disabled(model.processState(for: profile.id)?.isTransitioning == true)
+                    .menuStyle(.borderlessButton).fixedSize().disabled(busy || model.isDemo)
+                    Button { createProfile(build) } label: {
+                        Label("New Profile", systemImage: "plus")
+                    }
+                    .buttonStyle(.glass).controlSize(.regular).fixedSize()
+                    .disabled(busy || model.isDemo)
+                }
+                if linked.isEmpty {
+                    Text("No profiles assigned").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                        ForEach(linked) { profile in
+                            profileRow(profile, build: build)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            VStack(alignment: .leading, spacing: 5) {
-                if !build.qualificationNote.isEmpty {
-                    Text(build.qualificationNote).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                }
-                if let probe = build.lastProbe {
-                    Label(probe.passed ? "Execution probe passed" : "Execution probe incomplete", systemImage: probe.passed ? "checkmark.circle" : "exclamationmark.circle")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text("Build \(build.build) · Signature verified \(build.verifiedAt.formatted(date: .abbreviated, time: .omitted))")
                         .font(.caption2).foregroundStyle(.secondary)
-                    Spacer()
-                    Button { editing = build } label: { Label("Edit", systemImage: "pencil") }
-                        .buttonStyle(.bordered).controlSize(.regular)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button { editing = build } label: {
+                        Image(systemName: "pencil").frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.borderless).controlSize(.regular)
+                    .help("Edit version qualification")
+                    .accessibilityLabel("Edit version qualification")
+                    .disabled(busy || model.isDemo)
                     Menu {
                         Button("Verify Signature", systemImage: "checkmark.shield") { run { try await model.verifyClientBuild(id: build.id) } }
                         Menu("Test Execution") {
@@ -166,11 +174,51 @@ struct ClientVersionsView: View {
                                     .disabled(model.runtime[profile.id]?.state != .closed)
                             }
                         }
-                    } label: { Image(systemName: "ellipsis.circle") }
-                        .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Version tools")
+                    } label: { Image(systemName: "ellipsis.circle").frame(width: 24, height: 24) }
+                        .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+                        .accessibilityLabel("Version tools")
+                }
+                if !build.qualificationNote.isEmpty {
+                    Text(build.qualificationNote).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                        .help(build.qualificationNote)
+                }
+                if let probe = build.lastProbe {
+                    Label(probe.passed ? "Execution probe passed" : "Execution probe incomplete", systemImage: probe.passed ? "checkmark.circle" : "exclamationmark.circle")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
-        }.padding(.horizontal, 8).padding(.bottom, 5)
+        }
+    }
+
+    private func profileRow(_ profile: Profile, build: ClientBuild) -> some View {
+        let pending = profile.pendingClientVersion == build.id
+        let state = model.processState(for: profile.id) ?? .unknown
+        let open = state == .open
+        let action = pending && open ? "Restart" : open ? "Switch To" : "Open"
+        return GridRow(alignment: .center) {
+            HStack(spacing: 10) {
+                ManagerProfileAvatar(profile: profile, size: 24)
+                Text(profile.name).font(.subheadline.weight(.medium)).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if pending {
+                Label("On next open", systemImage: "clock")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Label(state.rawValue, systemImage: open ? "circle.fill" : "circle")
+                    .font(.caption).foregroundStyle(open ? Color.green : .secondary)
+            }
+            Button {
+                if pending { model.restartWithSelectedVersion(profile) } else { model.activateProfile(profile) }
+            } label: {
+                Label(action, systemImage: action == "Restart" ? "arrow.clockwise" : "arrow.up.right")
+                    .frame(minWidth: 76)
+            }
+            .buttonStyle(.glass).controlSize(.regular)
+            .disabled(state.isTransitioning)
+            .help("\(action) \(profile.name)")
+            .accessibilityLabel("\(action) \(profile.name)")
+        }
     }
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) {

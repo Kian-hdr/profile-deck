@@ -50,7 +50,7 @@ struct ClientVersionLibrary: Sendable {
 
     func list() throws -> [ClientBuild] {
         guard files.fileExists(atPath: root.path) else { return [] }
-        return try files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        let builds = try files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             .filter { !$0.lastPathComponent.hasPrefix(".") }
             .map { directory in
                 let record = try JSONDecoder().decode(ClientBuild.self, from: Data(contentsOf: directory.appendingPathComponent("build.json")))
@@ -67,7 +67,33 @@ struct ClientVersionLibrary: Sendable {
                 }
                 return record
             }
-            .sorted { $0.version.compare($1.version, options: .numeric) == .orderedDescending }
+            .sorted {
+                let byVersion = $0.version.compare($1.version, options: .numeric)
+                if byVersion != .orderedSame { return byVersion == .orderedDescending }
+                let byBuild = $0.build.compare($1.build, options: .numeric)
+                return byBuild != .orderedSame ? byBuild == .orderedDescending : $0.id < $1.id
+            }
+        let order = (try? JSONDecoder().decode([String].self, from: Data(contentsOf: orderFile))) ?? []
+        return Self.applyingOrder(order, to: builds)
+    }
+
+    private var orderFile: URL { root.appendingPathComponent(".order.json") }
+
+    static func applyingOrder(_ ids: [String], to builds: [ClientBuild]) -> [ClientBuild] {
+        var remaining = Dictionary(uniqueKeysWithValues: builds.map { ($0.id, $0) })
+        let ordered = ids.compactMap { remaining.removeValue(forKey: $0) }
+        return ordered + builds.filter { remaining[$0.id] != nil }
+    }
+
+    func saveOrder(_ ids: [String]) throws -> [ClientBuild] {
+        try locked {
+            let current = try list()
+            let ordered = Self.applyingOrder(ids, to: current)
+            if ordered.map(\.id) != current.map(\.id) {
+                try JSONEncoder().encode(ordered.map(\.id)).write(to: orderFile, options: .atomic)
+            }
+            return ordered
+        }
     }
 
     func build(id: String) throws -> ClientBuild {

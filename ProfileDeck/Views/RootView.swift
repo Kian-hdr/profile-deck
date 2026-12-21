@@ -120,7 +120,7 @@ struct RootView: View {
     private var profileList: some View {
         let ordered = profiles
         let records = Dictionary(uniqueKeysWithValues: ordered.map { ($0.id, $0) })
-        return ProfileReorderStack(ids: ordered.map(\.id), move: { id, before in
+        return CardReorderStack(ids: ordered.map(\.id), move: { id, before in
             reorder(id, before: before, animate: false)
         }) { id in
             if let profile = records[id] {
@@ -136,7 +136,8 @@ struct RootView: View {
         let running = state == .open
         let transitioning = state?.isTransitioning == true
         let pendingRestart = running && profile.pendingClientVersion != nil
-        let hasDetailedUsage = snapshot?.apiSpend != nil || !(snapshot?.windows.isEmpty ?? true)
+        let isAPI = (snapshot?.observedAuthMode ?? profile.verifiedAuthMode ?? profile.authMode) == .apiKey
+        let hasDetailedUsage = isAPI || snapshot?.apiSpend != nil || !(snapshot?.displayWindows.isEmpty ?? true)
         let actionTitle = pendingRestart ? "Restart" : running ? "Switch To" : "Open"
         return GroupBox {
             VStack(alignment: .leading, spacing: 14) {
@@ -157,28 +158,42 @@ struct RootView: View {
                         }
                     }
                     Spacer(minLength: 12)
-                    HStack(spacing: 8) {
-                        Button { editingProfile = profile } label: { Label("Edit", systemImage: "pencil") }
-                            .buttonStyle(.bordered).controlSize(.regular)
-                            .disabled(state == .closing)
-                            .accessibilityLabel("Edit \(profile.name)")
-                        if running || state == .closing {
-                            Button { quittingProfile = profile } label: { Label("Quit", systemImage: "power") }
-                                .buttonStyle(.bordered).controlSize(.regular).disabled(!running)
-                                .accessibilityLabel("Quit \(profile.name)")
+                    HStack(spacing: 6) {
+                        Button { editingProfile = profile } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 15, weight: .medium))
+                                .frame(width: 30, height: 30)
                         }
-                        let primary = Button {
+                        .buttonStyle(.borderless)
+                        .disabled(state == .closing)
+                        .help("Edit \(profile.name)")
+                        .accessibilityLabel("Edit \(profile.name)")
+                        if running || state == .closing {
+                            Button { quittingProfile = profile } label: {
+                                Image(systemName: "power")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .frame(width: 30, height: 30)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(!running)
+                            .help("Quit \(profile.name)")
+                            .accessibilityLabel("Quit \(profile.name)")
+                        }
+                        Button {
                             if pendingRestart { model.restartWithSelectedVersion(profile) } else { activate(profile) }
-                        } label: { Label(actionTitle, systemImage: pendingRestart ? "arrow.clockwise" : "arrow.up.right") }
+                        } label: {
+                            Label(actionTitle, systemImage: pendingRestart ? "arrow.clockwise" : "arrow.up.right")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .buttonStyle(.glass)
                         .controlSize(.regular)
                         .disabled(transitioning)
+                        .help("\(actionTitle) \(profile.name)")
                         .accessibilityLabel("\(actionTitle) \(profile.name)")
-                        if running { primary.buttonStyle(.borderedProminent) }
-                        else { primary.buttonStyle(.bordered) }
                     }.fixedSize(horizontal: true, vertical: false)
                 }
                 if hasDetailedUsage {
-                    ManagerUsageView(profile: profile, snapshot: snapshot)
+                    ManagerUsageView(profile: profile, snapshot: snapshot, billingConnected: model.hasOpenAIBilling(profileID: profile.id))
                         .padding(.leading, 46)
                 }
             }

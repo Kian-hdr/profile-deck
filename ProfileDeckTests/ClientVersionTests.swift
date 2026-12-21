@@ -2,6 +2,55 @@ import XCTest
 @testable import ProfileDeck
 
 final class ClientVersionTests: XCTestCase {
+    func testRetainedVersionOrderPersistsAndPreservesNewBuilds() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = ClientVersionLibrary(managerDirectory: directory)
+        func fixture(_ letter: Character, version: String, build: String) throws -> ClientBuild {
+            let id = String(repeating: String(letter), count: 64)
+            let folder = library.root.appendingPathComponent(id)
+            let bundle = folder.appendingPathComponent("ChatGPT.app")
+            try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+            let record = ClientBuild(id: id, version: version, build: build, codexVersion: "fixture", architecture: "arm64", bundlePath: bundle.path, source: "Test fixture", verifiedAt: Date())
+            try JSONEncoder().encode(record).write(to: folder.appendingPathComponent("build.json"))
+            return record
+        }
+        let newest = try fixture("a", version: "26.1215.61830", build: "46709")
+        let older = try fixture("b", version: "26.1212.42035", build: "42895")
+        XCTAssertEqual(try library.list().map(\.id), [newest.id, older.id])
+        XCTAssertEqual(try library.saveOrder([older.id, newest.id]).map(\.id), [older.id, newest.id])
+        XCTAssertEqual(try ClientVersionLibrary(managerDirectory: directory).list().map(\.id), [older.id, newest.id])
+        let added = try fixture("c", version: "26.1216.12345", build: "47000")
+        XCTAssertEqual(try library.list().map(\.id), [older.id, newest.id, added.id])
+        XCTAssertEqual(try library.saveOrder([newest.id, older.id]).map(\.id), [newest.id, older.id, added.id])
+    }
+
+    func testModelVersionReorderWritesMostRecentOrder() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = ClientVersionLibrary(managerDirectory: root)
+        let ids = [String(repeating: "a", count: 64), String(repeating: "b", count: 64), String(repeating: "c", count: 64)]
+        for (index, id) in ids.enumerated() {
+            let folder = library.root.appendingPathComponent(id)
+            let app = folder.appendingPathComponent("ChatGPT.app")
+            try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+            let record = ClientBuild(id: id, version: "26.1215.6183\(3-index)", build: "\(3-index)", codexVersion: "fixture", architecture: "arm64", bundlePath: app.path, source: "Fixture", verifiedAt: Date())
+            try JSONEncoder().encode(record).write(to: folder.appendingPathComponent("build.json"))
+        }
+        let model = await MainActor.run { AppModel(directory: root, demo: false) }
+        await model.refreshClientBuilds()
+        await MainActor.run {
+            model.reorderClientVersions(moving: ids[0], before: nil)
+            model.reorderClientVersions(moving: ids[2], before: ids[1])
+            XCTAssertEqual(model.clientBuilds.map(\.id), [ids[2], ids[1], ids[0]])
+        }
+        for _ in 0..<100 {
+            if try library.list().map(\.id) == [ids[2], ids[1], ids[0]] { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(try library.list().map(\.id), [ids[2], ids[1], ids[0]])
+    }
+
     func testOfficialURLAcceptsExactVersionOnly() throws {
         XCTAssertEqual(try ClientVersionLibrary.downloadURL(version: "26.1212.42035").absoluteString,
                        "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-darwin-arm64-26.1212.42035.zip")
