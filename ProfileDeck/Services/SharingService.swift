@@ -252,6 +252,14 @@ actor SharingService {
         "desktop.appearanceTheme", "desktop.appearanceLightCodeThemeId",
         "desktop.appearanceDarkCodeThemeId", "desktop.appearanceDiffMarkerStyle",
     ]
+    private static let portableDesktopBooleans: Set<String> = [
+        "desktop.appshotSoundEnabled", "desktop.composerPlainTextMode", "desktop.default-workspace-full-view",
+        "desktop.dictationPlaybackDuckingEnabled", "desktop.show-context-window-usage",
+        "desktop.toys-audio-visualizer-enabled", "desktop.toys-confetti-enabled", "desktop.usePointerCursors",
+    ]
+    private static let portableDesktopTokens: Set<String> = [
+        "desktop.conversationDetailMode", "desktop.notifications-turn-mode", "desktop.open-link-in-target-preference",
+    ]
     private static let chromeLeaves: [String] = [
         "accent", "accentSource", "contrast", "ink", "opaqueWindows", "surface",
         "fonts.code", "fonts.ui", "semanticColors.diffAdded", "semanticColors.diffRemoved", "semanticColors.skill",
@@ -285,7 +293,8 @@ actor SharingService {
         let chromePaths = ["desktop.appearanceLightChromeTheme", "desktop.appearanceDarkChromeTheme"].flatMap { group in
             Self.chromeLeaves.map { "\(group).\($0)" }
         }
-        let paths = selected.sorted() + Self.appearanceScalars + chromePaths
+        let desktopPreferences = Self.portableDesktopBooleans.union(Self.portableDesktopTokens).union(["desktop.followUpQueueMode"])
+        let paths = selected.sorted() + Self.appearanceScalars + desktopPreferences.sorted() + chromePaths
         let canCreateAbsentLeaves = profile.clientVersionID.map { Self.qualifiedRetainedPreferenceBuilds.contains($0) } ?? true
         var changes: [String: JSONValue] = [:]
         var previous: [String: JSONValue] = [:]
@@ -360,7 +369,10 @@ actor SharingService {
             guard let text else { return false }
             return text.range(of: #"^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"#, options: .regularExpression) != nil
         }
+        if portableDesktopBooleans.contains(path) { return value.bool != nil }
+        if portableDesktopTokens.contains(path) { return token(value.string) }
         switch path {
+        case "desktop.followUpQueueMode": return ["queue", "steer"].contains(value.string ?? "")
         case "model": return token(value.string)
         case "model_reasoning_effort": return ["none", "minimal", "low", "medium", "high", "xhigh"].contains(value.string ?? "")
         case "model_verbosity": return ["low", "medium", "high"].contains(value.string ?? "")
@@ -378,13 +390,30 @@ actor SharingService {
                 guard case .number(let number) = value else { return false }
                 return number.isFinite && number.rounded() == number && (0...100).contains(number)
             case "opaqueWindows": return value.bool != nil
-            case "fonts.code", "fonts.ui":
-                guard let font = value.string, font.range(of: #"^[A-Za-z0-9][A-Za-z0-9 .,_'()-]{0,127}$"#, options: .regularExpression) != nil else { return false }
-                let lower = font.lowercased()
-                return !lower.hasPrefix("sk-") && !lower.hasPrefix("sk_") && !lower.hasPrefix("bearer")
+            case "fonts.code", "fonts.ui": return validPortableFontStack(value.string)
             default: return false
             }
         }
+    }
+
+    private static func validPortableFontStack(_ value: String?) -> Bool {
+        guard let value, !value.isEmpty, value.utf8.count <= 192,
+              !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return false }
+        let families = value.split(separator: ",", omittingEmptySubsequences: false)
+        guard families.count <= 8 else { return false }
+        for family in families {
+            var name = family.trimmingCharacters(in: .whitespaces)
+            if let quote = name.first, quote == "\"" || quote == "'" {
+                guard name.count > 2, name.last == quote else { return false }
+                name = String(name.dropFirst().dropLast())
+            }
+            guard name.range(of: #"^[A-Za-z0-9-][A-Za-z0-9 ._-]{0,79}$"#, options: .regularExpression) != nil else { return false }
+            let forbiddenPrefixes = ["sk-", "sk_", "bearer", "ghp_", "github_pat_", "xoxb-", "xoxp-"]
+            guard !name.lowercased().split(separator: " ").contains(where: { token in
+                forbiddenPrefixes.contains(where: token.hasPrefix)
+            }) else { return false }
+        }
+        return true
     }
 
     func reconcileSkillLink(profile: Profile, world: SharedWorld) async throws -> HealthState {

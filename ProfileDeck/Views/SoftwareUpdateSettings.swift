@@ -2,18 +2,35 @@ import SwiftUI
 
 struct SoftwareUpdateSettings: View {
     private var updates: SoftwareUpdateStore { .shared }
+
     var body: some View {
         Section("Software updates") {
-            Button("Check for Updates…") { updates.checkForUpdates() }
-                .disabled(!updates.canCheckForUpdates || !updates.isConfigured)
-            Toggle("Automatically check for updates", isOn: Binding(get: { updates.automaticChecks }, set: { updates.setAutomaticChecks($0) }))
-                .disabled(!updates.isConfigured)
-            Text(updates.isConfigured
-                 ? "Profile Deck checks for signed updates in the background. You choose when to install an update. Restarting waits for open editors and saves; native account apps keep running."
-                 : "In-app updates are unavailable in this release. Download future verified releases from GitHub or upgrade with Homebrew.")
-                .font(.caption).foregroundStyle(.secondary)
-            if let date = updates.lastCheck { LabeledContent("Last checked", value: date.formatted(date: .abbreviated, time: .shortened)) }
-            if let status = updates.status { Text(status).font(.caption).foregroundStyle(.secondary) }
+            if updates.isConfigured {
+                Toggle("Automatically check for updates", isOn: Binding(get: { updates.automaticChecks }, set: { updates.setAutomaticChecks($0) }))
+                HStack {
+                    if let date = updates.lastCheck {
+                        Text("Last checked \(date.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("Signed updates · Install when ready")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Check for Updates…") { updates.checkForUpdates() }
+                        .disabled(!updates.canCheckForUpdates)
+                }
+                if let status = updates.status { Text(status).font(.caption).foregroundStyle(.secondary) }
+            } else {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Automatic updates")
+                        Text("Awaiting the first qualified signed release.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Link("Releases", destination: URL(string: "https://github.com/Kian-hdr/profile-deck/releases")!)
+                }
+            }
         }
     }
 }

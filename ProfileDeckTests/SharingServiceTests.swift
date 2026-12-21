@@ -147,16 +147,27 @@ final class SharingServiceTests: XCTestCase {
         await provider.set(profile: source, key: "model", value: .string("gpt-5.2"))
         await provider.set(profile: source, key: "model_reasoning_effort", value: .string("high"))
         await provider.set(profile: source, key: "model_reasoning_summary", value: .string("concise"))
+        let fontStack = #""Geist Mono", ui-monospace, "SFMono-Regular""#
         let theme: JSONValue = .object([
             "accent": .string("#123456"), "contrast": .number(40),
-            "fonts": .object(["code": .string("SF Mono")]),
+            "fonts": .object(["code": .string(fontStack), "ui": .string("-apple-system, system-ui")]),
             "semanticColors": .object(["skill": .string("#a123bc")]),
         ])
-        await provider.set(profile: source, key: "desktop", value: .object([
+        let desktopPreferences: [String: JSONValue] = [
+            "appshotSoundEnabled": .bool(true), "composerPlainTextMode": .bool(false),
+            "default-workspace-full-view": .bool(true), "dictationPlaybackDuckingEnabled": .bool(false),
+            "show-context-window-usage": .bool(true), "toys-audio-visualizer-enabled": .bool(false),
+            "toys-confetti-enabled": .bool(true), "usePointerCursors": .bool(false),
+            "conversationDetailMode": .string("STEPS_COMMANDS"), "followUpQueueMode": .string("queue"),
+            "notifications-turn-mode": .string("unfocused"), "open-link-in-target-preference": .string("in-app-browser"),
+        ]
+        let desktopAppearance: [String: JSONValue] = [
             "appearanceTheme": .string("dark"), "appearanceDiffMarkerStyle": .string("gutter"),
             "appearanceLightCodeThemeId": .string("github-light"), "appearanceDarkCodeThemeId": .string("vercel"),
             "appearanceLightChromeTheme": theme, "appearanceDarkChromeTheme": theme,
-        ]))
+            "approvalMode": .string("unrestricted"), "accountSetting": .string("example-account"),
+        ]
+        await provider.set(profile: source, key: "desktop", value: .object(desktopPreferences.merging(desktopAppearance) { first, _ in first }))
         let service = SharingService(recoveryRoot: root.appendingPathComponent("recovery"),
             runtime: { RuntimeSnapshot(profileID: $0.id, state: .closed) },
             rpc: { profile, method, params in try await provider.call(profile, method, params) })
@@ -171,8 +182,10 @@ final class SharingServiceTests: XCTestCase {
             "desktop.appearanceDiffMarkerStyle": .string("gutter"),
             "desktop.appearanceLightChromeTheme.accent": .string("#123456"),
             "desktop.appearanceDarkChromeTheme.contrast": .number(40),
-            "desktop.appearanceDarkChromeTheme.fonts.code": .string("SF Mono"),
-        ]
+            "desktop.appearanceDarkChromeTheme.fonts.code": .string(fontStack),
+            "desktop.appearanceDarkChromeTheme.fonts.ui": .string("-apple-system, system-ui"),
+            "desktop.approvalMode": .null, "desktop.accountSetting": .null,
+        ].merging(Dictionary(uniqueKeysWithValues: desktopPreferences.map { ("desktop.\($0.key)", $0.value) })) { first, _ in first }
         for (key, value) in checks {
             let actual = await provider.value(profile: target, key: key)
             XCTAssertEqual(actual, value, key)
@@ -182,6 +195,32 @@ final class SharingServiceTests: XCTestCase {
         try await service.restore(transaction: transaction)
         let removed = await provider.value(profile: target, key: "desktop.appearanceDarkChromeTheme.contrast")
         XCTAssertEqual(removed, .null)
+    }
+
+    func testPortablePreferencesRejectUnsafeFontStacksWithoutReplacingTarget() async throws {
+        let (root, source, target, world) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let provider = FixtureConfiguration()
+        await provider.set(profile: target, key: "desktop", value: .object([
+            "appearanceDarkChromeTheme": .object(["fonts": .object(["code": .string("SF Mono")])]),
+        ]))
+        let service = SharingService(recoveryRoot: root.appendingPathComponent("recovery"),
+            runtime: { RuntimeSnapshot(profileID: $0.id, state: .closed) },
+            rpc: { profile, method, params in try await provider.call(profile, method, params) })
+        let unsafe = [#""Geist Mono", "sk-fixture-secret""#, "monospace, bearer fixture", "Geist Mono sk-fixture-secret", "Geist Mono, url(https://example.com)",
+                      #""Geist Mono, monospace"#, "Geist Mono; color: red", "Geist Mono\n, monospace", "Geist Mono,,monospace"]
+        for value in unsafe {
+            await provider.set(profile: source, key: "desktop", value: .object([
+                "appearanceDarkChromeTheme": .object(["fonts": .object(["code": .string(value)])]),
+            ]))
+            let result = try await service.synchronizePortablePreferences(profile: target, world: world, allProfiles: [source, target])
+            XCTAssertEqual(result?.state, .pending)
+            XCTAssertNil(result?.recoveryPath)
+            let actual = await provider.value(profile: target, key: "desktop.appearanceDarkChromeTheme.fonts.code")
+            XCTAssertEqual(actual, .string("SF Mono"))
+        }
+        let writes = await provider.writeCount
+        XCTAssertEqual(writes, 0)
     }
 
     func testPortablePreferencesOptOutAndOpenTargetNeverReadOrWriteConfiguration() async throws {

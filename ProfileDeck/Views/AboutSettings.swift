@@ -1,9 +1,6 @@
-import AppKit
 import SwiftUI
 
 struct AboutSettings: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     private var appName: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Profile Deck"
     }
@@ -14,18 +11,11 @@ struct AboutSettings: View {
         return "Version \(release)" + (build.map { " · Build \($0)" } ?? "")
     }
 
-    private var appIcon: NSImage {
-        var icon = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
-        NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
-            icon = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
-        }
-        return icon
-    }
-
     var body: some View {
         Section("About") {
             HStack(alignment: .center, spacing: 16) {
-                Image(nsImage: appIcon)
+                // Renditions of the bundled Icon Composer artwork, resolved by asset appearance.
+                Image("AboutIcon")
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 56, height: 56)
