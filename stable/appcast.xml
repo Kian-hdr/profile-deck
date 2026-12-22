@@ -1,0 +1,34 @@
+<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>Profile Deck</title>
+        <item>
+            <title>1.0.0</title>
+            <pubDate>Tue, 22 Dec 2026 13:22:37 +0400</pubDate>
+            <link>https://github.com/Kian-hdr/profile-deck/releases</link>
+            <sparkle:version>78</sparkle:version>
+            <sparkle:shortVersionString>1.0.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="markdown"><![CDATA[## Profile Deck v1.0.0
+
+- Manage isolated ChatGPT and Codex profiles with independently selected, verified desktop versions.
+- Synchronize portable project folders, project order, appearance, preferences, skills and eligible integrations when synchronization is enabled.
+- See remaining Codex allowance, reported credits, reset timing and independently verified organization costs.
+- Connect trusted local agents through the 41-tool Profile Deck MCP server using copyable JSON or Codex TOML configuration.
+- Use the refactored native manager, version cards, settings, and the built-in signed update mechanism.
+
+The app manages separately installed official clients. Each profile retains its own account credentials, history and account-scoped permissions. Automatic software update discovery uses signed updates and installation requires confirmation.
+
+Requires Apple silicon and macOS 26 or later. The direct download is a signed and notarized DMG; use the same version through Homebrew with `brew install --cask kian-hdr/apps/profile-deck`.
+
+Created by Kian Konrad. GPL-3.0-only.
+]]></description>
+            <enclosure url="https://github.com/Kian-hdr/profile-deck/releases/download/v1.0.0/Profile-Deck-1.0.0-arm64.zip" length="4123957" type="application/octet-stream" sparkle:edSignature="JyOz7CNLkZ1GZLFLDAwxmo4nZY2NiPxH44O2tcCY6eX9gutdu+OQjjucF8pQ/z9vRsZHITqzVuCpYSvVPONoCw=="></enclosure>
+        </item>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: eVTz+u/LCU/0RFFWtQu6Jjnolg8OxGvYuRGyGTS9tmz0QAbGK/xb/MmZTxxpoCRW2xz9Eri0PV8Tt1dPu1YiDg==
+length: 2374
+-->
