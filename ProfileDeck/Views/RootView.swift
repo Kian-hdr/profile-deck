@@ -138,120 +138,37 @@ struct RootView: View {
     private var profileList: some View {
         let ordered = profiles
         let records = Dictionary(uniqueKeysWithValues: ordered.map { ($0.id, $0) })
+        let snapshots = Dictionary(model.deck.usage.map { ($0.profileID, $0) }, uniquingKeysWith: { first, _ in first })
         return CardReorderStack(ids: ordered.map(\.id), move: { id, before in
             reorder(id, before: before, animate: false)
         }) { id in
             if let profile = records[id] {
-                profileRow(profile)
-                    .modifier(ProfileRowHighlight(keyboardFocused: listFocused && navigatingWithKeyboard && selectedProfileID == profile.id))
+                ManagerProfileCard(profile: profile, snapshot: snapshots[profile.id],
+                                   state: model.processState(for: profile.id),
+                                   versionLabel: model.versionLabel(for: profile),
+                                   billingConnected: model.hasOpenAIBilling(profileID: profile.id),
+                                   selected: selectedProfileID == profile.id,
+                                   canMoveUp: ordered.first?.id != profile.id,
+                                   canMoveDown: ordered.last?.id != profile.id) { action in
+                    handleCardAction(action, profile: profile)
+                }
+                .modifier(ProfileRowHighlight(keyboardFocused: listFocused && navigatingWithKeyboard && selectedProfileID == profile.id))
             }
         }
     }
 
-    private func profileRow(_ profile: Profile) -> some View {
-        let snapshot = model.deck.usage.first { $0.profileID == profile.id }
-        let state = model.processState(for: profile.id)
-        let running = state == .open
-        let transitioning = state?.isTransitioning == true
-        let pendingRestart = running && profile.pendingClientVersion != nil
-        let isAPI = (snapshot?.observedAuthMode ?? profile.verifiedAuthMode ?? profile.authMode) == .apiKey
-        let hasDetailedUsage = isAPI || snapshot?.apiSpend != nil || !(snapshot?.displayWindows.isEmpty ?? true)
-        let actionTitle = pendingRestart ? "Restart" : running ? "Switch To" : "Open"
-        return GroupBox {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center, spacing: 10) {
-                    ManagerProfileAvatar(profile: profile)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(profile.name).font(.headline).lineLimit(1)
-                        HStack(spacing: 7) {
-                            processStatus(state)
-                            if let version = model.versionLabel(for: profile) {
-                                Text("·").foregroundStyle(.tertiary)
-                                Text(version).lineLimit(1).truncationMode(.tail).foregroundStyle(.secondary)
-                            }
-                        }.font(.caption)
-                        if !hasDetailedUsage && (snapshot?.error != nil || profile.authMode == .apiKey) {
-                            Text(profile.authMode == .apiKey ? "API costs unavailable" : "Usage unavailable")
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer(minLength: 12)
-                    HStack(spacing: 6) {
-                        Button { editingProfile = profile } label: {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: 15, weight: .medium))
-                                .frame(width: 30, height: 30)
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(state == .closing)
-                        .help("Edit \(profile.name)")
-                        .accessibilityLabel("Edit \(profile.name)")
-                        if running || state == .closing {
-                            Button { quittingProfile = profile } label: {
-                                Image(systemName: "power")
-                                    .font(.system(size: 15, weight: .medium))
-                                    .frame(width: 30, height: 30)
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(!running)
-                            .help("Quit \(profile.name)")
-                            .accessibilityLabel("Quit \(profile.name)")
-                        }
-                        Button {
-                            if pendingRestart { model.restartWithSelectedVersion(profile) } else { activate(profile) }
-                        } label: {
-                            Label(actionTitle, systemImage: pendingRestart ? "arrow.clockwise" : "arrow.up.right")
-                                .labelStyle(.titleAndIcon)
-                        }
-                        .buttonStyle(.glass)
-                        .controlSize(.regular)
-                        .disabled(transitioning)
-                        .help("\(actionTitle) \(profile.name)")
-                        .accessibilityLabel("\(actionTitle) \(profile.name)")
-                    }.fixedSize(horizontal: true, vertical: false)
-                }
-                if hasDetailedUsage {
-                    ManagerUsageView(profile: profile, snapshot: snapshot, billingConnected: model.hasOpenAIBilling(profileID: profile.id))
-                        .padding(.leading, 46)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(5)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            if !transitioning { activate(profile) }
-        }
-        .onTapGesture {
+    private func handleCardAction(_ action: ManagerProfileCardAction, profile: Profile) {
+        switch action {
+        case .select:
             navigatingWithKeyboard = false
             selectedProfileID = profile.id
             listFocused = true
-        }
-        .accessibilityHint(transitioning ? "" : "Drag to change order. Double-click to open this profile.")
-        .accessibilityAction(named: Text("Move Up")) { moveProfile(profile, by: -1) }
-        .accessibilityAction(named: Text("Move Down")) { moveProfile(profile, by: 1) }
-        .accessibilityAction(named: Text(actionTitle)) {
-            if !transitioning {
-                if pendingRestart { model.restartWithSelectedVersion(profile) } else { activate(profile) }
-            }
-        }
-        .accessibilityAddTraits(selectedProfileID == profile.id ? .isSelected : [])
-        .contextMenu {
-            Button(running ? "Switch to Profile" : "Open Profile") { activate(profile) }
-                .disabled(transitioning)
-            Button("Edit Profile…") { editingProfile = profile }
-                .disabled(state == .closing)
-            if running {
-                Button("Quit Profile…") { quittingProfile = profile }
-            }
-            Divider()
-            Button("Move Up", systemImage: "arrow.up") { moveProfile(profile, by: -1) }
-                .disabled(profiles.first?.id == profile.id)
-            Button("Move Down", systemImage: "arrow.down") { moveProfile(profile, by: 1) }
-                .disabled(profiles.last?.id == profile.id)
-            Divider()
-            Button("Remove Registration…", role: .destructive) { removingProfile = profile }
-                .disabled(transitioning)
+        case .activate: activate(profile)
+        case .restart: model.restartWithSelectedVersion(profile)
+        case .edit: editingProfile = profile
+        case .quit: quittingProfile = profile
+        case .remove: removingProfile = profile
+        case .move(let offset): moveProfile(profile, by: offset)
         }
     }
 
@@ -290,37 +207,6 @@ struct RootView: View {
         } else {
             model.reorderManually(moving: id, before: next, visibleIDs: ids)
         }
-    }
-
-    @ViewBuilder private func processStatus(_ state: ProcessState?) -> some View {
-        if state == .closing {
-            HStack(spacing: 4) {
-                ProgressView().controlSize(.mini).accessibilityHidden(true)
-                Text(ProcessState.closing.rawValue).font(.caption.weight(.semibold))
-            }
-        } else {
-            steadyProcessStatus(state)
-        }
-    }
-
-    private func steadyProcessStatus(_ state: ProcessState?) -> some View {
-        let symbol: String
-        switch state {
-        case .open: symbol = "circle.fill"
-        case .closed: symbol = "circle"
-        case .closing, .launching, nil: symbol = "clock"
-        case .unknown: symbol = "questionmark.circle"
-        case .unresponsive: symbol = "exclamationmark.circle"
-        }
-        let title = state == .unresponsive ? "Not Responding" : state?.rawValue ?? "Checking"
-        return Label {
-            Text(title)
-        } icon: {
-            Image(systemName: symbol)
-                .foregroundStyle(state == .open ? Color.green : Color.secondary)
-                .accessibilityHidden(true)
-        }
-        .font(.caption.weight(.semibold))
     }
 
     private func confirmation(_ profile: Binding<Profile?>) -> Binding<Bool> {

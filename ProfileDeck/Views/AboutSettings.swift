@@ -1,15 +1,7 @@
 import SwiftUI
 
 struct AboutSettings: View {
-    private var appName: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Profile Deck"
-    }
-
-    private var version: String {
-        let release = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-        return "Version \(release)" + (build.map { " · Build \($0)" } ?? "")
-    }
+    private let identity = AppIdentity()
 
     var body: some View {
         Section("About") {
@@ -21,8 +13,8 @@ struct AboutSettings: View {
                     .frame(width: 56, height: 56)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(appName).font(.headline)
-                    Text(version).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    Text(identity.name).font(.headline)
+                    Text(identity.versionLabel).font(.caption).monospacedDigit().foregroundStyle(.secondary)
                     Text("Created by Kian Konrad").font(.subheadline)
                 }
                 Spacer()

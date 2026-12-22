@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0 (build 78, local candidate)
+
+- Organize app state orchestration by profile lifecycle, usage, synchronization, versions, manager requests, handoffs and preferences while preserving one registry owner.
+- Separate configuration planning, recovery storage, native provider transport and portable project catalogue reconciliation into focused components.
+- Split the local MCP server into protocol, scoped registry, thread reading, coordination, management schema, execution and safe response projection while preserving the 41 existing tools.
+- Extract profile and version cards, menu presentation and native usage reading; organize persisted domain types by responsibility.
+- Use installed bundle identity consistently in About and diagnostic exports.
+
 ## 0.4.0 (build 77, local candidate)
 
 - Retain and verify multiple signed ChatGPT desktop builds, with bundled Codex version and editable qualification records.

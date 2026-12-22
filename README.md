@@ -45,7 +45,7 @@ Open the Developer ID-signed, notarized DMG and move **Profile Deck.app** to App
 brew install --cask kian-hdr/apps/profile-deck
 ```
 
-This preview has verified core manager, keyboard, switching and local MCP workflows. Dedicated Apps and Spotlight search, full-screen window arrival, physical hover and drag animation, and hosted Gmail authorization are still under evaluation.
+The current source is v1.0.0. The public download above is the previously released 0.3.0 preview. That preview has verified core manager, keyboard, switching and local MCP workflows. Dedicated Apps and Spotlight search, full-screen window arrival, physical hover and drag animation, and hosted Gmail authorization are still under evaluation.
 
 For an agent-guided installation, copy the [setup prompt](SETUP-PROMPT.md) into
 an agent with access to your Mac. The official ChatGPT/Codex client is installed
@@ -53,7 +53,7 @@ separately; Profile Deck does not bundle it or anyone's account credentials.
 
 ## Current capabilities
 
-Thin, color-coded usage bars fill from empty to full as consumption increases, including weekly and 5-hour limits where present. Model-specific limits retain their own labels and reset times. API profiles can connect directly to OpenAI’s official organization Costs API using a per-profile Admin API key stored in Keychain. Today and month-to-date are UTC and shown only when fresh. A credit wallet is separate and unavailable without a verified direct observation.
+Thin, color-coded subscription usage bars show remaining allowance, including weekly and 5-hour limits where present. Provider-reported subscription credits and earned usage-reset entitlements are distinct. Model-specific limits retain their own labels and reset times. API profiles can connect directly to OpenAI’s official organization Costs API using a per-profile Admin API key stored in Keychain. Today and month-to-date are UTC and shown only when fresh. A credit wallet is separate and unavailable without a verified direct observation.
 
 Native task observation and direct cross-profile task submission still require a verified per-instance transport. The adapter displays task status as unavailable and offers copy-and-open handoffs. It never resumes another task to manufacture monitoring data.
 
@@ -85,7 +85,7 @@ The manager checks for already-running registered profiles when Profile Deck sta
 
 Profile Deck stays available from the menu bar when the manager window closes. Its Dock icon is visible while the manager is open or while the floating tabs are parked in the Dock.
 
-### Desktop versions (0.4.0 candidate)
+### Desktop versions
 
 Open **Add Profile** or **Edit Profile** and choose a **Version**. Latest follows the normal system installation. Type a version or choose from recent OpenAI releases; Profile Deck recommends the closest listed versions, automatically downloads a missing desktop bundle and checks its signature. A version change to an existing profile is queued until the client normally closes and the profile next opens. Profile Deck checks for remaining provider processes and creates a verified same-account recovery copy before applying an override. It never copies account logins between profiles.
 

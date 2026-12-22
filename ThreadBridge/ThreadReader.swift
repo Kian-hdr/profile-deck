@@ -1,0 +1,216 @@
+import Darwin
+import Foundation
+import SQLite3
+
+func threadID(_ link: String) throws -> String {
+    var candidate = link.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard candidate.utf8.count <= 4_096 else { throw BridgeError.invalidLink }
+    // Copying a formatted reference can produce [title](URL), <URL>, or a code span.
+    if candidate.hasPrefix("["), candidate.hasSuffix(")"), let separator = candidate.range(of: "](", options: .backwards) {
+        candidate = String(candidate[separator.upperBound..<candidate.index(before: candidate.endIndex)])
+    }
+    if (candidate.hasPrefix("<") && candidate.hasSuffix(">")) ||
+       (candidate.hasPrefix("`") && candidate.hasSuffix("`")) {
+        candidate = String(candidate.dropFirst().dropLast())
+    }
+    guard let url = URLComponents(string: candidate),
+          url.scheme?.lowercased() == "codex", url.host?.lowercased() == "threads",
+          url.user == nil, url.password == nil, url.port == nil, url.fragment == nil,
+          url.path.split(separator: "/").count == 1,
+          let part = url.path.split(separator: "/").first,
+          let uuid = UUID(uuidString: String(part)) else { throw BridgeError.invalidLink }
+    return uuid.uuidString.lowercased()
+}
+
+// The on-disk index is an optional routing hint. A missing index or unfamiliar
+// schema cannot rule out a profile. Only the provider reader returns content.
+private func hasIndexedThread(_ id: String, in profile: ProfileRecord) -> Bool {
+    let index = URL(fileURLWithPath: profile.home).appendingPathComponent("state_5.sqlite")
+    let path = index.path
+    guard (try? index.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])).map({
+        $0.isRegularFile == true && $0.isSymbolicLink == false
+    }) == true else { return false }
+    var connection: OpaquePointer?
+    guard sqlite3_open_v2(path, &connection, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+          let connection else { if let connection { sqlite3_close(connection) }; return false }
+    defer { sqlite3_close(connection) }
+    sqlite3_busy_timeout(connection, 30)
+    var statement: OpaquePointer?
+    guard sqlite3_prepare_v2(connection, "SELECT 1 FROM threads WHERE id = ? LIMIT 1", -1, &statement, nil) == SQLITE_OK,
+          let statement else { return false }
+    defer { sqlite3_finalize(statement) }
+    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    guard sqlite3_bind_text(statement, 1, id, -1, transient) == SQLITE_OK else { return false }
+    return sqlite3_step(statement) == SQLITE_ROW
+}
+
+private func requestProvider(_ method: String, params: [String: Any], from profile: ProfileRecord,
+                             deadline: TimeInterval) throws -> [String: Any]? {
+    let bundle = URL(fileURLWithPath: profile.app)
+    guard Bundle(url: bundle)?.bundleIdentifier == "com.openai.codex" else { throw BridgeError.unavailable }
+    guard let executable = ProviderCLI.executableURL(in: profile.app) else { throw BridgeError.unavailable }
+    let process = Process()
+    process.executableURL = executable
+    process.arguments = ["app-server", "--stdio"]
+    // Use the source Codex home without carrying target credentials or runtime
+    // endpoints into the source profile's independent read-only invocation.
+    process.environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                           "CODEX_HOME": profile.home]
+    let input = Pipe(), output = Pipe()
+    process.standardInput = input
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    let inputFD = input.fileHandleForWriting.fileDescriptor
+    _ = fcntl(inputFD, F_SETNOSIGPIPE, 1)
+    try process.run()
+    defer {
+        try? input.fileHandleForWriting.close()
+        if process.isRunning {
+            process.terminate()
+            let stop = ProcessInfo.processInfo.systemUptime + 0.25
+            while process.isRunning && ProcessInfo.processInfo.systemUptime < stop { usleep(10_000) }
+            if process.isRunning { _ = Darwin.kill(process.processIdentifier, SIGKILL) }
+        }
+        process.waitUntilExit()
+    }
+    func send(_ message: [String: Any]) throws {
+        var data = try JSONSerialization.data(withJSONObject: message)
+        data.append(10)
+        try input.fileHandleForWriting.write(contentsOf: data)
+    }
+    try send(["id": 1, "method": "initialize", "params": [
+        "clientInfo": ["name": "profile_deck_thread_bridge", "version": "0.1.0"],
+        "capabilities": ["experimentalApi": false]
+    ]])
+    try send(["method": "initialized"])
+    try send(["id": 2, "method": method, "params": params])
+    let fd = output.fileHandleForReading.fileDescriptor
+    _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+    var buffer = Data(), chunk = [UInt8](repeating: 0, count: 32768)
+    while ProcessInfo.processInfo.systemUptime < deadline {
+        while let newline = buffer.firstIndex(of: 10) {
+            let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
+            guard let response = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+            guard (response["id"] as? Int) == 2 else { continue }
+            if let error = response["error"] as? [String: Any] {
+                let message = (error["message"] as? String ?? "").lowercased()
+                if method == "thread/read", message.contains("thread not loaded") || message.contains("thread not found") { return nil }
+                throw BridgeError.unavailable
+            }
+            guard let result = response["result"] as? [String: Any] else { throw BridgeError.unsupported }
+            return result
+        }
+        let count = Darwin.read(fd, &chunk, chunk.count)
+        if count > 0 {
+            buffer.append(contentsOf: chunk.prefix(count))
+            guard buffer.count <= 67_108_864 else { throw BridgeError.tooLarge }
+        } else if count == 0 { throw BridgeError.unavailable }
+        else if errno == EAGAIN || errno == EINTR { usleep(10_000) }
+        else { throw BridgeError.unavailable }
+    }
+    throw BridgeError.unavailable
+}
+
+func listThreads(_ arguments: [String: Any]) throws -> [String: Any] {
+    let candidates = try profiles()
+    _ = try registeredCaller(in: candidates)
+    let profile = try targetProfile(arguments["profile_id"], in: candidates)
+    let limit = arguments["limit"] as? Int ?? 20
+    guard (1...50).contains(limit) else { throw BridgeError.invalidThreadQuery }
+    var params: [String: Any] = ["limit": limit, "currentAccountOnly": true, "useStateDbOnly": true, "sortKey": "updated_at"]
+    if let cursor = arguments["cursor"] {
+        guard let cursor = cursor as? String, cursor.utf8.count <= 4_096 else { throw BridgeError.invalidThreadQuery }
+        params["cursor"] = cursor
+    }
+    if let query = arguments["query"] {
+        guard let query = query as? String, !query.isEmpty, query.utf8.count <= 256 else { throw BridgeError.invalidThreadQuery }
+        params["searchTerm"] = query
+    }
+    if let archived = arguments["archived"] as? Bool { params["archived"] = archived }
+    let deadline = ProcessInfo.processInfo.systemUptime + 8
+    guard let result = try requestProvider("thread/list", params: params, from: profile, deadline: deadline),
+          let threads = result["data"] as? [[String: Any]] else { throw BridgeError.unsupported }
+    let records: [[String: Any]] = threads.prefix(limit).compactMap { thread in
+        guard let raw = thread["id"] as? String, let id = UUID(uuidString: raw) else { return nil }
+        let link = "codex://threads/" + id.uuidString.lowercased()
+        var entry: [String: Any] = ["url": link]
+        if let name = thread["name"] as? String, !name.isEmpty { entry["title"] = String(name.prefix(240)) }
+        if let updated = thread["updatedAt"] as? NSNumber { entry["updatedAt"] = updated }
+        return entry
+    }
+    var response: [String: Any] = ["profileId": profile.id?.uuidString.lowercased() ?? "", "threads": records]
+    if let cursor = result["nextCursor"] as? String, cursor.utf8.count <= 4_096 { response["nextCursor"] = cursor }
+    return response
+}
+
+private func transcript(_ thread: [String: Any], id: String, name: String) throws -> String {
+    guard (thread["id"] as? String)?.lowercased() == id,
+          let turns = thread["turns"] as? [[String: Any]] else { throw BridgeError.unsupported }
+    var lines = ["# Local Codex thread \(id)", "Source profile: \(name)",
+                 "User and assistant text only. Tool outputs, reasoning, attachments, and live state are omitted.", ""]
+    for turn in turns {
+        guard let items = turn["items"] as? [[String: Any]] else { continue }
+        for item in items {
+            switch item["type"] as? String {
+            case "userMessage":
+                let parts = (item["content"] as? [[String: Any]] ?? []).compactMap { content -> String? in
+                    guard content["type"] as? String == "text" else { return nil }
+                    return content["text"] as? String
+                }
+                if !parts.isEmpty { lines.append("## User\n" + parts.joined(separator: "\n")) }
+            case "agentMessage":
+                if let text = item["text"] as? String, !text.isEmpty {
+                    let phase = item["phase"] as? String
+                    lines.append("## Assistant\(phase == "commentary" ? " (progress)" : "")\n" + text)
+                }
+            default: break
+            }
+        }
+    }
+    guard lines.count > 4 else { throw BridgeError.unsupported }
+    let result = lines.joined(separator: "\n\n")
+    guard result.utf8.count <= 5_000_000 else { throw BridgeError.tooLarge }
+    return result
+}
+
+private func read(link: String) throws -> String {
+    let id = try threadID(link)
+    let candidates = try profiles()
+    _ = try registeredCaller(in: candidates)
+    let deadline = ProcessInfo.processInfo.systemUptime + 12
+    let indexed = candidates.filter { ProcessInfo.processInfo.systemUptime < deadline && hasIndexedThread(id, in: $0) }
+    guard indexed.count <= 1 else { throw BridgeError.ambiguous }
+    let fallback = candidates.filter { $0.home != indexed.first?.home }
+    var hadUnavailableReader = false
+    for profile in indexed + fallback {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now < deadline else { throw BridgeError.unavailable }
+        let allowance: TimeInterval = indexed.first?.home == profile.home ? 8 : 3
+        let thread: [String: Any]?
+        do {
+            if let result = try requestProvider("thread/read", params: ["threadId": id, "includeTurns": true],
+                                                from: profile, deadline: min(deadline, now + allowance)) {
+                guard let value = result["thread"] as? [String: Any] else { throw BridgeError.unsupported }
+                thread = value
+            } else { thread = nil }
+        }
+        catch BridgeError.tooLarge { throw BridgeError.tooLarge }
+        catch { hadUnavailableReader = true; continue }
+        if let thread { return try transcript(thread, id: id, name: profile.name) }
+    }
+    if hadUnavailableReader { throw BridgeError.unavailable }
+    throw BridgeError.notFound
+}
+
+func readThreadResult(_ arguments: [String: Any]) throws -> [String: Any] {
+    let url = arguments["url"] as? String ?? ""
+    let offset = arguments["offset"] as? Int ?? 0
+    let limit = arguments["limit"] as? Int ?? 80000
+    guard offset >= 0, (1...80000).contains(limit) else { throw BridgeError.invalidRange }
+    let full = try read(link: url)
+    guard offset <= full.count else { throw BridgeError.invalidRange }
+    let excerpt = String(full.dropFirst(offset).prefix(limit))
+    let next = offset + excerpt.count
+    let header = "Transcript characters: \(full.count). Offset: \(offset). Next offset: \(next < full.count ? String(next) : "none").\n\n"
+    return ["content": [["type": "text", "text": header + excerpt]]]
+}
