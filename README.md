@@ -9,33 +9,24 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="Design/ProfileDeckIconPreviewDark.png">
-    <img src="Design/ProfileDeckIconPreview.png" width="96" alt="Profile Deck app icon">
+    <source media="(prefers-color-scheme: dark)" srcset="ProfileDeck/Assets.xcassets/AboutIcon.imageset/AboutIcon-Dark.png">
+    <img src="ProfileDeck/Assets.xcassets/AboutIcon.imageset/AboutIcon-Light.png" width="96" alt="Profile Deck app icon">
   </picture>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kian-hdr/profile-deck/releases/download/v0.3.0/Profile-Deck-0.3.0-arm64.dmg"><img src="docs/assets/downloads/Download_macOS_Single.svg" width="240" height="48" alt="Download for macOS"></a>
+  <a href="https://github.com/Kian-hdr/profile-deck/releases/download/v1.0.0/Profile-Deck-1.0.0-arm64.dmg"><img src="docs/assets/downloads/Download_macOS_Single.svg" width="240" height="48" alt="Download for macOS"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kian-hdr/profile-deck/releases/download/v0.3.0/Profile-Deck-0.3.0-arm64.dmg">DMG for Apple silicon</a> · macOS 26+ · 0.3.0 preview (build 59)
+  <a href="https://github.com/Kian-hdr/profile-deck/releases/download/v1.0.0/Profile-Deck-1.0.0-arm64.dmg">DMG for Apple silicon</a> · macOS 26+ · v1.0.0
 </p>
 
 <p align="center">
-  <a href="#install">Homebrew</a> · <a href="https://github.com/Kian-hdr/profile-deck/releases/tag/v0.3.0">Release notes</a>
+  <a href="#install">Homebrew</a> · <a href="https://github.com/Kian-hdr/profile-deck/releases/tag/v1.0.0">Release notes</a>
 </p>
 
 Profile Deck manages separately installed official ChatGPT and Codex clients. Each profile keeps its own sign-in and runtime data. Use the manager, menu bar or floating tabs to switch profiles and see available usage.
-
-![Profile Deck manager with three demo profiles](docs/assets/screenshots/profile-manager.png)
-
-<details>
-<summary>Settings screenshot</summary>
-
-![Profile Deck Settings showing startup, appearance and floating-tab controls](docs/assets/screenshots/settings.png)
-
-</details>
 
 ## Install
 
@@ -45,7 +36,7 @@ Open the Developer ID-signed, notarized DMG and move **Profile Deck.app** to App
 brew install --cask kian-hdr/apps/profile-deck
 ```
 
-The current source is v1.0.0. The public download above is the previously released 0.3.0 preview. That preview has verified core manager, keyboard, switching and local MCP workflows. Dedicated Apps and Spotlight search, full-screen window arrival, physical hover and drag animation, and hosted Gmail authorization are still under evaluation.
+Version 1.0.0 includes independently selected desktop versions, portable project and preference synchronization, native profile management, remaining allowance and credits, and a local MCP server with 41 tools. Native account sign-in and provider-managed permissions remain scoped to each profile.
 
 For an agent-guided installation, copy the [setup prompt](SETUP-PROMPT.md) into
 an agent with access to your Mac. The official ChatGPT/Codex client is installed
@@ -166,7 +157,7 @@ Manager state lives in `~/Library/Application Support/Profile Deck`. Existing na
 
 Portable export includes profile labels and desired integration identifiers, not authentication, runtime state, shared document contents or source paths. Import remaps new directories and never imports logins.
 
-Settings → About shows the installed version, creator, app icon and license. Settings → Software updates uses Sparkle for automatic update discovery in configured signed distribution builds. The release pipeline prepares signed update metadata using the app-specific Keychain identity; publish the first signed feed only with a qualified matching release and an actual upgrade test. Local candidate builds omit the feed until that qualification.
+Settings → About shows the installed version, creator, app icon and license. Settings → Software updates uses Sparkle for automatic discovery of signed updates. Choose when to install an update. Profile Deck preserves the profile registry and lets running native ChatGPT/Codex instances continue through its own relaunch. Earlier versions that did not include a configured feed require a one-time installation of the signed distribution build.
 
 ## License and distribution
 

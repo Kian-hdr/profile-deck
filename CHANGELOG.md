@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 (build 78, local candidate)
+## 1.0.0 (build 78)
 
 - Organize app state orchestration by profile lifecycle, usage, synchronization, versions, manager requests, handoffs and preferences while preserving one registry owner.
 - Separate configuration planning, recovery storage, native provider transport and portable project catalogue reconciliation into focused components.

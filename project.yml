@@ -57,6 +57,7 @@ targets:
         INFOPLIST_FILE: ProfileDeck/Support/UpdateInfo.plist
         SWIFT_OBJC_BRIDGING_HEADER: ProfileDeck/Support/ProcessActivationBridge.h
         INFOPLIST_KEY_CFBundleDisplayName: Profile Deck
+        INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026 Kian Konrad"
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
         INFOPLIST_KEY_NSPrincipalClass: NSApplication
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
