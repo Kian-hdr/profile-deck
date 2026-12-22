@@ -74,6 +74,7 @@ import OSLog
     @ObservationIgnored private var canSave = true
     @ObservationIgnored private var revision: UInt64 = 0
     @ObservationIgnored private var refreshing = false
+    @ObservationIgnored private var usageReadingProfileID: UUID?
     @ObservationIgnored private var usageChecks: [UUID: (next: Date, failures: Int)] = [:]
     @ObservationIgnored private var configuringLocalThreadLinks: Set<UUID> = []
     @ObservationIgnored private var attemptedLocalThreadLinks: Set<UUID> = []
@@ -204,7 +205,7 @@ import OSLog
 
     private func queueCapabilities() {
         guard monitoringEnabled else { return }
-        guard registryLoaded, canSave, !isDemo, !isPreparingToQuit, capabilityTask == nil else { return }
+        guard registryLoaded, canSave, !isDemo, !isPreparingToQuit, opening.isEmpty, capabilityTask == nil else { return }
         capabilityTask = Task { [weak self] in
             guard let self else { return }
             defer { capabilityTask = nil }
@@ -297,6 +298,7 @@ import OSLog
             }
         } catch {
             preferencesComplete = false
+            if let error = error as? ProviderRPCError { record("Synchronization", "Portable preferences deferred: \(error.localizedDescription)") }
         }
         guard !Task.isCancelled, deck.profiles.contains(where: {
             $0.id == profile.id && $0.automaticallySharesResources && $0.canonicalHome == profile.canonicalHome
@@ -314,6 +316,8 @@ import OSLog
         } catch {
             projectsComplete = false
             portableSyncStatus[profile.id] = "Project synchronization pending"
+            if let reason = error as? PortableProjectSyncError { record("Synchronization", reason.localizedDescription) }
+            else if let reason = error as? ProviderRPCError { record("Synchronization", reason.localizedDescription) }
         }
         if projectsComplete {
             portableSyncStatus[profile.id] = preferencesComplete ? "Projects and settings synced" : "Projects synced · Some settings pending"
@@ -335,12 +339,15 @@ import OSLog
         var usageChanged = false
         for profile in deck.profiles {
             guard !Task.isCancelled else { return }
+            guard !opening.contains(profile.id) else { continue }
             let processState = runtime[profile.id]?.state
             // Short-lived account readers never observe or resume native tasks.
             if usageChecks[profile.id].map({ $0.next <= Date() }) ?? true {
                 if billingConnectionOperations.contains(profile.id) { continue }
                 let billingRevision = billingConnectionRevisions[profile.id, default: 0]
+                usageReadingProfileID = profile.id
                 let value = await native.usage(profile: profile)
+                usageReadingProfileID = nil
                 guard !Task.isCancelled, !isPreparingToQuit else { return }
                 // A profile or its billing credential may change during an
                 // asynchronous read. Never publish an obsolete account result.
@@ -421,7 +428,7 @@ import OSLog
     private func scheduleRuntimeMaintenance() {
         guard runtimeMaintenance == nil else { return }
         let ready = deck.profiles.filter { profile in
-            runtime[profile.id]?.state == .closed && (pendingNativeMenuBarIconIDs.contains(profile.id) ||
+            !opening.contains(profile.id) && runtime[profile.id]?.state == .closed && (pendingNativeMenuBarIconIDs.contains(profile.id) ||
                 pendingLocalThreadLinkIDs.contains(profile.id) && !attemptedLocalThreadLinks.contains(profile.id))
         }
         guard !ready.isEmpty else { return }
@@ -430,6 +437,7 @@ import OSLog
             defer { runtimeMaintenance = nil }
             for profile in ready {
                 guard !Task.isCancelled, !isPreparingToQuit else { return }
+                guard !opening.contains(profile.id) else { continue }
                 if pendingNativeMenuBarIconIDs.contains(profile.id) {
                     await applyNativeMenuBarIconPreference(for: profile)
                 }
@@ -588,6 +596,15 @@ import OSLog
                         await task.value
                     }
                 }
+                if (await native.inspect(profile: profile)).state == .closed {
+                    if let maintenance = runtimeMaintenance {
+                        maintenance.cancel()
+                        await maintenance.value
+                    }
+                    for _ in 0..<200 where usageReadingProfileID == profile.id {
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
+                }
                 let profile = try await applyPendingVersion(profile)
                 if profile.createdByDeck, (await native.inspect(profile: profile)).state == .closed {
                     try await Self.prepareOwnedDirectories(profile)
@@ -603,10 +620,6 @@ import OSLog
                     }
                 }
                 guard let current = deck.profiles.first(where: { $0.id == profile.id }), current.canonicalHome == profile.canonicalHome, current.canonicalData == profile.canonicalData, current.appPath == profile.appPath, current.clientVersionID == profile.clientVersionID else { throw DeckError.message("The profile changed while preparing it. Open the current profile again.") }
-                if current.automaticallySharesResources, current.canonicalHome != NativeAdapter.canonical(deck.world.sourceHome),
-                   (await native.inspect(profile: current)).state == .closed {
-                    _ = await synchronizePortableProfile(current, world: deck.world, profiles: deck.profiles)
-                }
                 if current.nativeMenuBarIconVisible != nil {
                     await applyNativeMenuBarIconPreference(for: current)
                 }
@@ -615,6 +628,14 @@ import OSLog
                         try await Task.sleep(for: .milliseconds(100))
                     }
                     await applyLocalThreadLinks(for: current)
+                }
+                // Local registration and native menu preference operations use
+                // the same provider configuration lock. Finish those operations
+                // before the portable metadata pass, with background reconciliation
+                // deferred until this opening sequence is finished.
+                if current.automaticallySharesResources, current.canonicalHome != NativeAdapter.canonical(deck.world.sourceHome),
+                   (await native.inspect(profile: current)).state == .closed {
+                    _ = await synchronizePortableProfile(current, world: deck.world, profiles: deck.profiles)
                 }
                 runtime[profile.id] = try await native.open(profile: current, userInitiated: userInitiated, namedDockCopies: deck.settings.usesNamedDockCopies)
                 if let index = deck.profiles.firstIndex(where: { $0.id == profile.id }) { deck.profiles[index].lastFocused = Date(); persist() }
